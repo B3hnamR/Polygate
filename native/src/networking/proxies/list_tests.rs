@@ -415,3 +415,17 @@ async fn proxy_list_refuses_a_private_redirect_before_a_second_fetch() {
     assert!(error.unwrap().contains("public"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn public_hosts_reject_embedded_private_addresses_and_limit_many_ranges() {
+    for ip in ["::1","0:0:0:0:0:0:0:1","::","fe80::1","fe81::1","febf::1","fc00::1","fd12::1",
+        "ff02::1","::ffff:127.0.0.1","::ffff:7f00:1","::ffff:10.0.0.5","::ffff:192.168.1.1",
+        "64:ff9b::a00:1","::127.0.0.1"] {
+        assert!(!is_public_host(ip),"{ip}");
+    }
+    for ip in ["2606:4700:4700::1111","2001:4860:4860::8888","::ffff:8.8.8.8","8.8.8.8"] {
+        assert!(is_public_host(ip),"{ip}");
+    }
+    let text=(0..4000).map(|i|format!("{}.{}.1.0/24:8080",1+(i>>8),i&255)).collect::<Vec<_>>().join("\n");
+    assert!((1..=12_000).contains(&parse_proxy_text(&text,"http",false).0.len()));
+}

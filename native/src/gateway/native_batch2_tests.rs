@@ -132,6 +132,11 @@ async fn batch1_and_batch2_routes_enforce_auth_guards_and_persist_state() {
         .await
         .unwrap();
     assert_eq!(rp_cookie.status(), 403);
+    for (token,password,status) in [("wrong", "new-password-2", 401),("mgr-tok","short",400)] {
+        let response=client.post(format!("{base}/admin/reset-password"))
+            .bearer_auth(token).json(&json!({"password":password})).send().await.unwrap();
+        assert_eq!(response.status(),status);
+    }
     let rp_bearer = client
         .post(format!("{base}/admin/reset-password"))
         .bearer_auth("mgr-tok")
@@ -140,6 +145,9 @@ async fn batch1_and_batch2_routes_enforce_auth_guards_and_persist_state() {
         .await
         .unwrap();
     assert_eq!(rp_bearer.status(), 200);
+    let relogin=client.post(format!("{base}/admin/login"))
+        .json(&json!({"password":"new-password-2"})).send().await.unwrap();
+    assert_eq!(relogin.status(),200);
 
     // workers/password rejects forwarded requests (403) and returns no-store for local manager.
     let wp_fwd = client
