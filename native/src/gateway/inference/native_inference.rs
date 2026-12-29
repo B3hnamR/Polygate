@@ -125,6 +125,7 @@ struct Attempt {
     account_id:String,
     route: String,
     cooldowns: bool,
+    first_pause_ms: u64,
     began: u64,
     clock: Instant,
     log:Arc<Mutex<RequestLog>>,
@@ -169,7 +170,7 @@ impl Attempt {
             let (models, id) = (&self.state.models, &self.model);
             let note = (!ok).then(|| error.to_owned());
             models.record_probe(id, status, ms, ok, note, self.began);
-            models.record_outcome(id, status, false, self.cooldowns, 60_000, self.retry_after as f64 * 1000., now_ms());
+            models.record_outcome(id, status, false, self.cooldowns, self.first_pause_ms, self.retry_after as f64 * 1000., now_ms());
         }
         self.log.lock().unwrap_or_else(|e|e.into_inner()).record(RequestRecord {
             id: self.id,
@@ -557,6 +558,11 @@ pub(super) async fn handle(
                 },
                 route: route.clone(),
                 cooldowns,
+                first_pause_ms: if kind == "kilo" {
+                    super::kilo_service::KILO_MODEL_PAUSE_MS
+                } else {
+                    60_000
+                },
                 began: now_ms(),
                 clock: Instant::now(),
                 log:log.clone(),

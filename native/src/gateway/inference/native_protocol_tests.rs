@@ -45,6 +45,13 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
         assert_eq!(headers[header::AUTHORIZATION], "Bearer synthetic-retry");
         assert_eq!(body["model"], "reduce");
     }
+    match body["messages"][0]["content"].as_str() {
+        Some("kilo-anonymous") => assert!(!headers.contains_key(header::AUTHORIZATION)),
+        Some("kilo-saved") => assert_eq!(headers[header::AUTHORIZATION], "Bearer saved-fixture"),
+        Some("kilo-gone") => return (StatusCode::UNAUTHORIZED, axum::Json(json!({"error":{"code":"PAID_MODEL_AUTH_REQUIRED"}}))).into_response(),
+        Some("kilo-busy") => return (StatusCode::TOO_MANY_REQUESTS, axum::Json(json!({"error":{"message":"temporarily rate-limited upstream"}}))).into_response(),
+        _ => {}
+    }
     let usage =
         json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":6,"total_tokens":17}});
     if body["model"] == "text" && let Some(scenario) = body["messages"][0]["content"].as_str().and_then(|v| v.strip_prefix("meter/")) {
@@ -645,3 +652,6 @@ async fn retired_projection_headers_never_authorize_or_change_public_protocols()
     assert!(!r.headers().contains_key("x-pg-reply"));
     assert_eq!(r.json::<Value>().await.unwrap()["type"],"error");
 }
+
+#[path = "kilo_parity_tests.rs"]
+mod kilo_parity_tests;
