@@ -93,15 +93,19 @@ fn json_with_cookie(status: StatusCode, body: Value, cookie: String) -> Response
 }
 
 pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Response {
+    let prefix = super::dashboard_path::configured();
+    #[cfg(test)]
+    let prefix = req.extensions().get::<super::dashboard_path::TestPrefix>().map(|v| v.0.clone()).unwrap_or(prefix);
+    let target = super::dashboard_path::resolve(&req, &prefix);
     let is_api = {
-        let p = req.uri().path();
+        let p = target.path.as_str();
         p.starts_with("/v1/") || p == "/mcp" || p.starts_with("/mcp/")
     };
-    let writing = req.uri().path().starts_with("/admin/") && req.method() != Method::GET;
+    let writing = target.path.starts_with("/admin/") && req.method() != Method::GET;
     // Keep the large route future out of both the Axum handler and task-local
     // guard frames. Debug builds otherwise exhaust a worker stack during probes.
     let ip = super::client_address::address(&req);
-    let task = super::client_address::scope(ip, Box::pin(dispatch_inner(state, req)));
+    let task = super::client_address::scope(ip, Box::pin(dispatch_inner(state, req, target)));
     let mut resp = if writing { crate::storage::guard_admin(task).await } else { task.await };
     resp.headers_mut()
         .entry(header::X_CONTENT_TYPE_OPTIONS)
@@ -137,13 +141,13 @@ fn is_same_origin(headers: &HeaderMap) -> bool {
     origin_host.is_some_and(|oh| oh.eq_ignore_ascii_case(host))
 }
 
-async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
+async fn dispatch_inner(state: StandaloneState, req: Request, target: super::dashboard_path::Target) -> Response {
     if !super::native_host::allowed(&req,&state.backend.state_dir){
         return super::direct::json_response(StatusCode::FORBIDDEN,json!({"error":"Unrecognized Host header. Configure POLYGATE_ALLOWED_HOSTS for this hostname."}));
     }
     let (parts, body) = req.into_parts();
     let method = parts.method;
-    let path = parts.uri.path().to_owned();
+    let path = target.path;
     let headers = parts.headers;
 
     if method == Method::GET
@@ -171,6 +175,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         );
     }
 
+    if let Some(redirect) = target.redirect { return redirect; }
     if let Some(resp) = super::direct::try_handle(&state.backend, &method, &path, &headers) {
         return resp;
     }
@@ -858,6 +863,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request) -> Response {
         return resp;
     }
     if method == Method::GET
+        && target.assets
         && let Some(asset) = super::assets::serve(&path)
     {
         return asset;

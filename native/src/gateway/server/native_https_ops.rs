@@ -333,6 +333,10 @@ fn default_http_url(state: &StandaloneState, raw: &Value, host: &str) -> String 
 }
 
 pub fn handle_status(state: &StandaloneState) -> Response {
+    status_at(state, &super::dashboard_path::configured())
+}
+
+pub(super) fn status_at(state: &StandaloneState, prefix: &str) -> Response {
     let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let raw = s.get("https").cloned().unwrap_or(json!({}));
     let mode = raw.get("mode").and_then(Value::as_str).unwrap_or("off");
@@ -384,7 +388,8 @@ pub fn handle_status(state: &StandaloneState) -> Response {
     } else {
         String::new()
     };
-    let http_url = default_http_url(state, &raw, host);
+    let url = super::dashboard_path::address(url, prefix);
+    let http_url = super::dashboard_path::address(default_http_url(state, &raw, host), prefix);
     let (rt_active, rt_addr, rt_err) = super::native_tls_server::runtime_status();
     let last_error = if !rt_err.is_empty() {
         rt_err
@@ -585,7 +590,7 @@ pub fn handle_disable(state: &StandaloneState) -> Response {
     });
     let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let raw = s.get("https").cloned().unwrap_or(json!({}));
-    let http_url = default_http_url(state, &raw, "");
+    let http_url = super::dashboard_path::address(default_http_url(state, &raw, ""), &super::dashboard_path::configured());
     match res {
         Ok(Ok(())) => super::direct::json_response(
             StatusCode::OK,

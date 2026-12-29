@@ -325,6 +325,11 @@ mod native_route_test;
 mod native_routing;
 #[path = "server/client_address.rs"]
 mod client_address;
+#[path = "server/dashboard_path.rs"]
+mod dashboard_path;
+#[cfg(test)]
+#[path = "server/dashboard_path_tests.rs"]
+mod dashboard_path_tests;
 #[path = "server/native_server.rs"]
 mod native_server;
 #[cfg(test)]
