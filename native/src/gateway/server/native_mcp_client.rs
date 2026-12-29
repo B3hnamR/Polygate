@@ -475,15 +475,18 @@ async fn read_stdio_for_id(
     }
 }
 
-/// Runs a line-delimited JSON-RPC request against a local stdio MCP server with `env`, `cwd`,
-/// `timeoutSec`, and `initialize` + `notifications/initialized` handshake (keeping stdin open).
-pub async fn stdio_rpc_entry(
-    entry: &McpServerEntry,
-    method: &str,
-    params: Value,
-) -> Result<Value, String> {
+fn local_command(entry: &McpServerEntry) -> Result<Command,String> {
     let program = entry.command.as_deref().ok_or("missing_command")?;
     let mut cmd = Command::new(program);
+    if program.trim().is_empty() || entry.args.len() > 100 {
+        return Err("Invalid MCP program or argument count".into());
+    }
+    let packet = json!({"command":program,"args":entry.args,"env":entry.env,"cwd":entry.cwd});
+    if serde_json::to_vec(&packet).map_err(|e|e.to_string())?.len() + 1 > 1024 * 1024 {
+        return Err("MCP program configuration exceeds 1 MiB".into());
+    }
+    cmd.env_clear();
+    cmd.envs(public_environment(std::env::vars_os()));
     cmd.args(&entry.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -499,6 +502,22 @@ pub async fn stdio_rpc_entry(
     }
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
+    Ok(cmd)
+}
+
+fn public_environment(vars: impl Iterator<Item=(std::ffi::OsString,std::ffi::OsString)>)
+    -> impl Iterator<Item=(std::ffi::OsString,std::ffi::OsString)> {
+    vars.filter(|(key,_)| !key.to_string_lossy().to_ascii_uppercase().starts_with("POLYGATE_"))
+}
+
+/// Runs a line-delimited JSON-RPC request against a local stdio MCP server with `env`, `cwd`,
+/// `timeoutSec`, and `initialize` + `notifications/initialized` handshake (keeping stdin open).
+pub async fn stdio_rpc_entry(
+    entry: &McpServerEntry,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let mut cmd = local_command(entry)?;
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let mut stdin = child.stdin.take().ok_or("missing stdin")?;
     let stdout = child.stdout.take().ok_or("missing stdout")?;
@@ -664,3 +683,7 @@ async fn revoked_while_initializing_never_sends_the_tool_call() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     server.abort();
 }
+
+#[cfg(test)]
+#[path = "mcp_local_tests.rs"]
+mod local_tests;
