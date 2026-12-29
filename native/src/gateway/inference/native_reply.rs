@@ -240,6 +240,11 @@ impl Observer {
             return;
         };
         if data == b"[DONE]" {
+            // A transport terminator cannot supply missing choices. Single-choice
+            // providers may legitimately omit the individual finish_reason.
+            if self.asked > 1 && self.finished.len() < self.asked {
+                return self.fail(CUT_SHORT, out);
+            }
             if let Some(guard) = &mut self.guard {
                 match guard.finish() {
                     Ok(Some(chunk)) => {
@@ -276,7 +281,7 @@ impl Observer {
         }
         for choice in chunk["choices"].as_array().into_iter().flatten() {
             let index = choice["index"].as_u64().unwrap_or(0);
-            if choice["finish_reason"].is_string() && !self.finished.contains(&index) {
+            if choice["finish_reason"].is_string() && index < self.asked as u64 && !self.finished.contains(&index) {
                 self.finished.push(index);
             }
         }

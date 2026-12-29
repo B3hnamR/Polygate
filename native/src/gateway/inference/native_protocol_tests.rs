@@ -43,6 +43,9 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
     if body["model"] == "text" && let Some(scenario) = body["messages"][0]["content"].as_str().and_then(|v| v.strip_prefix("meter/")) {
         return metering_fixture::reply(scenario);
     }
+    if body["model"]=="text" && let Some(scenario)=body["messages"][0]["content"].as_str().and_then(|v|v.strip_prefix("wire/")) {
+        return tool_wire_tests::answer(scenario);
+    }
     match body["model"].as_str().unwrap() {
         "model-only" => (StatusCode::TOO_MANY_REQUESTS,axum::Json(json!({"error":{"scope":"model"}}))).into_response(),
         "unknown-limit" => (StatusCode::TOO_MANY_REQUESTS,"busy").into_response(),
@@ -571,3 +574,6 @@ mod capability_selection_tests;
 
 #[path = "pool_protocol_tests.rs"]
 mod pool_protocol_tests;
+
+#[path = "tool_wire_tests.rs"]
+mod tool_wire_tests;
