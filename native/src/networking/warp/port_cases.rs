@@ -6,12 +6,10 @@ use std::net::{TcpListener, TcpStream};
 fn busy_port_is_skipped_without_touching_its_listener() {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let busy = server.local_addr().unwrap().port();
-    if busy == u16::MAX {
-        assert!(free_port(busy, &HashSet::new()).is_err());
-    } else {
-        let selected = free_port(busy, &HashSet::new()).unwrap();
-        assert!(selected > busy && selected - busy < 300);
-    }
+    // Reserve all other candidates. The OS may have reserved the entire
+    // adjacent range, so no assertion depends on a second free socket.
+    let others = (busy..=busy.saturating_add(299)).skip(1).collect();
+    assert!(free_port(busy, &others).is_err());
     let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
     server.accept().unwrap().0.write_all(b"theirs").unwrap();
     let mut answer = [0; 6];
@@ -21,10 +19,17 @@ fn busy_port_is_skipped_without_touching_its_listener() {
 
 #[test]
 fn warp_pool_uses_requested_port_unless_reserved_and_never_wraps() {
-    let available = free_port(40000, &HashSet::new()).unwrap();
-    assert_eq!(free_port(available, &HashSet::new()).unwrap(), available);
-    assert!(free_port(available, &HashSet::from([available])).unwrap() > available);
-    assert!(free_port(u16::MAX, &HashSet::from([u16::MAX])).is_err());
+    use crate::gateway::native_vpn_common::select_port;
+    let empty = HashSet::new();
+    assert_eq!(select_port(40000, &empty, |_| true).unwrap(), 40000);
+    assert_eq!(
+        select_port(40000, &HashSet::from([40000]), |_| true).unwrap(),
+        40001
+    );
+    assert_eq!(select_port(40000, &empty, |p| p == 40299).unwrap(), 40299);
+    assert!(select_port(40000, &empty, |p| p == 40300).is_err());
+    assert_eq!(select_port(0, &empty, |_| true).unwrap(), 1);
+    assert!(select_port(u16::MAX, &HashSet::from([u16::MAX]), |_| true).is_err());
 }
 
 #[test]
