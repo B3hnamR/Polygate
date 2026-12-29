@@ -205,3 +205,76 @@ async fn surfshark_catalog_edits_preserve_selection_until_a_valid_refresh() {
     assert_eq!(saved()["pinned"], "de-fra");
     assert_eq!(saved()["servers"], json!(fresh));
 }
+
+#[tokio::test]
+async fn idle_and_explicit_psiphon_stops_respect_the_previous_enabled_route() {
+    use super::native_psiphon as psi;
+    let _lock = VPN_TEST_LOCK.lock().await;
+    let _cleanup = ProbeCleanup;
+    psi::clear_test_instances();
+    for (enabled, expected) in [(true, "r-prev"), (false, "direct")] {
+        let (state, _dir) = make_test_state(json!({
+            "providers":[],"routeId":"psiphon","previousRouteId":"r-prev",
+            "routes":[{"id":"direct","enabled":true,"kind":"direct"},
+                {"id":"r-prev","enabled":enabled,"kind":"relay","url":"https://relay.invalid"},
+                {"id":"psiphon","enabled":true,"kind":"proxy","url":"psiphon://local"}]
+        }))
+        .await;
+        let root = &state.backend.state_dir;
+        let saved = || crate::storage::load_settings(root).unwrap();
+        super::native_vpn_common::ensure_managed_route(
+            root,
+            "psiphon",
+            "Psiphon",
+            "psiphon://local",
+            false,
+            false,
+        );
+        assert_eq!(saved()["routeId"], "psiphon");
+        assert_eq!(saved()["routes"][2]["enabled"], false);
+        assert_eq!(psi::disconnect(&state)["ok"], true);
+        assert_eq!(saved()["routeId"], expected);
+    }
+}
+
+#[tokio::test]
+async fn disconnected_vpn_configuration_reports_missing_prerequisites() {
+    use super::native_psiphon as psi;
+    let _lock = VPN_TEST_LOCK.lock().await;
+    let _cleanup = ProbeCleanup;
+    psi::clear_test_instances();
+    native_surfshark::clear_test_instances();
+    let (state,_dir)=make_test_state(json!({"providers":[],"routeId":"psiphon",
+ "routes":[{"id":"direct","kind":"direct","enabled":true},{"id":"psiphon","kind":"proxy","url":"psiphon://local","enabled":true}],
+ "surfshark":{"enabled":true,"regions":[],"servers":[]}})).await;
+    let saved = || crate::storage::load_settings(&state.backend.state_dir).unwrap();
+    let (_, doc) = native_surfshark::connect(&state).await;
+    let installed = super::native_vpn_common::find_wireproxy().is_some();
+    let message = if installed {
+        "key pair"
+    } else {
+        "WireGuard client"
+    };
+    assert!(doc["error"].as_str().unwrap().contains(message));
+    if installed {
+        crate::storage::update_settings(&state.backend.state_dir, |s| {
+            s["surfshark"]["privateKey"] = json!("synthetic");
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .unwrap();
+        let (_, doc) = native_surfshark::connect(&state).await;
+        assert!(doc["error"].as_str().unwrap().contains("Update servers"));
+    }
+    let (_, cfg) = psi::apply_settings(
+        &state,
+        json!({"regions":["jp","us"],"mode":"single","pinned":"DE"}),
+    );
+    assert_eq!(cfg["config"]["regions"], json!(["JP", "US"]));
+    assert_eq!(cfg["config"]["pinned"], "JP");
+    psi::set_test_instances(vec![("JP".into(), 4100, "192.0.2.1".into())]);
+    let (_, stopped) = psi::apply_settings(&state, json!({"enabled":false}));
+    assert_eq!(psi::live_count(), 0);
+    assert_eq!(stopped["route"]["enabled"], false);
+    assert_ne!(saved()["routeId"], "psiphon");
+}
