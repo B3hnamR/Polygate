@@ -290,10 +290,9 @@ pub(super) async fn handle(
     };
     let client_detail = json!({"body":super::request_shape::body(&request,bytes.len()),"headers":super::request_shape::headers(headers)});
     drop(bytes);
-    let workspace_shape=protocol.input=="chat" && request.as_object().is_some_and(|o|
-        o.keys().all(|k|matches!(k.as_str(),"model"|"messages"|"stream"|"workspace_id"))
-        && o.get("stream").is_none_or(Value::is_boolean));
-    let workspace_id=request.get("workspace_id").cloned();
+    let workspace_shape = protocol.input == "chat"
+        && super::native_workspace::accepts_chat(&request);
+    let workspace_id = request.get("workspace_id").cloned();
     let streaming = request["stream"] == true;
     let chat = match input::normalize(protocol.input, request) {
         Ok(chat) => chat,

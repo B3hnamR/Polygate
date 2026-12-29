@@ -20,7 +20,12 @@ pub fn journal_path(root: &Path, s: &Value) -> Result<std::path::PathBuf, Failur
     } else {
         name
     };
-    if name.len() > 200
+    // Windows resolves device names even with an extension, including NUL.json.
+    let stem = name.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "NUL" | "AUX" | "PRN")
+        || stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|suffix| matches!(suffix.as_bytes(), [b'1'..=b'9']));
+    if device || name.len() > 200
         || !name.ends_with(".json")
         || name.starts_with('.')
         || !name
@@ -48,15 +53,27 @@ pub fn active(s: &Value) -> bool {
         _ => false,
     }
 }
+// Check the original request before normalization can discard unsupported options.
+pub fn accepts_chat(request: &Value) -> bool {
+    request.as_object().is_some_and(|obj| {
+        obj.keys().all(|key| matches!(key.as_str(), "model" | "messages" | "stream" | "workspace_id"))
+            && obj.get("stream").is_none_or(Value::is_boolean)
+            && single_message(request).is_some()
+    })
+}
+
 pub fn chat_prompt<'a>(s: &Value, body: &'a Value) -> Option<&'a str> {
-    let cfg = &s["freebuff"]["workspace"];
+    if body.get("workspace_id").is_some_and(|id| *id != s["freebuff"]["workspace"]["workspaceId"]) {
+        return None;
+    }
+    single_message(body)
+}
+
+fn single_message(body: &Value) -> Option<&str> {
     let [msg] = body["messages"].as_array()?.as_slice() else {
         return None;
     };
     if msg["role"] != "user"
-        || body
-            .get("workspace_id")
-            .is_some_and(|id| *id != cfg["workspaceId"])
         || msg
             .as_object()?
             .keys()
@@ -436,3 +453,7 @@ async fn workspace_confirms_completion_and_deduplicates_history() {
     assert!(stream.contains("hello") && stream.ends_with("data: [DONE]\n\n"));
     task.abort();
 }
+
+#[cfg(test)]
+#[path = "workspace_input_tests.rs"]
+mod workspace_input_tests;
