@@ -79,7 +79,7 @@ async fn logbook_pages_counts_search_and_exports_follow_event_order() {
         json.headers()["content-disposition"]
             .to_str()
             .unwrap()
-            .contains("polygate-logs-")
+            .ends_with(".ndjson\"")
     );
     let row: Value = json.json().await.unwrap();
     assert_eq!(row["message"], "entry 4");
@@ -218,5 +218,64 @@ async fn live_log_cursor_drains_bursts_without_skipping_unread_rows() {
 #[test]
 fn webhook_errors_are_private_even_without_optional_provider_secrets() {
     let text = "failed at https://hooks.example/secret-webhook";
-    assert_eq!(crate::gateway::native_diagnostics::redact(text), "failed at [redacted]");
+    assert_eq!(
+        crate::gateway::native_diagnostics::redact(text),
+        "failed at [redacted]"
+    );
+}
+
+#[tokio::test]
+async fn authenticated_event_filters_keep_chip_counts_and_match_literal_detail_text() {
+    let f = fixture().await;
+    let book = &f.state.events;
+    book.clear();
+    for (i, (level, tag, message)) in [
+        ("info", "warp", "Frankfurt"),
+        ("warning", "routes", "Paused"),
+        ("error", "gateway", "Fixture 100x"),
+        ("error", "gateway", "Fixture 100%"),
+        ("error", "gateway", "Fixture end"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        book.push(LogEvent {
+            ts_ms: 100 + i as u64,
+            level: level.into(),
+            tag: tag.into(),
+            message: message.into(),
+            provider: (i == 1).then(|| "direct".to_owned()),
+            ..Default::default()
+        });
+    }
+    let warn = page(&f, "q=DIRECT").await;
+    assert_eq!(warn["total"], 1);
+    assert_eq!(warn["entries"][0]["detail"]["provider"], "direct");
+    assert_eq!(page(&f, "level=warn,error").await["total"], 4);
+    assert_eq!(page(&f, "q=100%25").await["total"], 1);
+    assert_eq!(page(&f, "from=105").await["total"], 0);
+    let source = page(&f, "source=WARP").await;
+    assert_eq!(source["entries"][0]["message"], "Frankfurt");
+    assert_eq!(source["levels"], json!({"info":1,"warn":1,"error":3}));
+    let path = format!(
+        "{}/admin/events?level=ERROR,bad&source=Gateway&q=fixture&limit=2&after=1",
+        f.base
+    );
+    let request = || f.client.get(&path).header("x-pg-analytics", "events");
+    assert_eq!(request().send().await.unwrap().status(), 401);
+    let result: Value = request()
+        .bearer_auth("synthetic")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(result["entries"].as_array().unwrap().len(), 2);
+    assert_eq!(result["total"], 3);
+    for row in result["entries"].as_array().unwrap() {
+        assert_eq!(row["source"], "gateway");
+        assert_eq!(row["level"], "error");
+        assert!(row["id"].as_u64().unwrap() > 1);
+    }
 }
