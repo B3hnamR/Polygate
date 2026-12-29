@@ -27,6 +27,9 @@ fn sse(chunks: &[Value]) -> Response {
 
 /// Calls the first offered tool, or answers in text when there is none.
 fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
+    for name in ["x-pg-projection","x-pg-input","x-pg-reply","x-synthetic-private"] {
+        assert!(!headers.contains_key(name), "forwarded private header {name}");
+    }
     let mut plain = Vec::new();
     if headers.contains_key(header::CONTENT_ENCODING) {
         flate2::read::GzDecoder::new(bytes.as_ref())
@@ -581,3 +584,46 @@ mod tool_wire_tests;
 
 #[path = "chain_tests.rs"]
 mod chain_tests;
+
+#[tokio::test]
+async fn retired_projection_headers_never_authorize_or_change_public_protocols() {
+    let f=fixture().await;
+    for (path,event) in [
+        ("chat/completions","[DONE]"),("completions","[DONE]"),
+        ("messages","message_start"),("responses","response.created")
+    ]{
+        let request=||f.client.post(format!("{}/v1/{path}",f.base))
+            .header("x-pg-projection","p").header("x-pg-input","s")
+            .header("x-synthetic-private","private");
+        let body=|stream|json!({"model":"oa/text","prompt":"hi","input":"hi","stream":stream,"max_tokens":50,"messages":[{"role":"user","content":"hi"}]});
+        let before=f.call_count();
+        let denied=request().bearer_auth("invalid").json(&body(false)).send().await.unwrap();
+        assert_eq!(denied.status(),401);
+        assert!(!denied.headers().contains_key("x-pg-reply"));
+        assert_eq!(f.call_count(),before);
+        for stream in [false,true] {
+            let r=request().json(&body(stream)).send().await.unwrap();
+            assert_eq!(r.status(),200,"{path}");
+            assert_eq!(r.headers()["x-polygate-model"],"oa/text");
+            assert!(!r.headers().contains_key("x-pg-reply"));
+            let wire=r.text().await.unwrap();
+            assert!(wire.contains("hello"),"{wire}");
+            if stream {assert!(wire.contains(event),"{wire}");}
+            else {
+                let plain:Value=serde_json::from_str(&wire).unwrap();
+                assert!(plain.get("chat").is_none());
+                assert_eq!(plain["model"],"oa/text");
+            }
+        }
+        assert_eq!(before+2,f.call_count());
+    }
+    let before=f.call_count();
+    let (status,_)=f.send("/v1/completions",json!({"model":"oa/text","prompt":"a".repeat(8*1024*1024)})).await;
+    assert_eq!(status,413);
+    assert_eq!(f.call_count(),before);
+    let r=f.client.post(format!("{}/v1/messages",f.base)).header("x-pg-projection","p")
+        .json(&anthropic("oa/denied",false)).send().await.unwrap();
+    assert_eq!(r.status(),400);
+    assert!(!r.headers().contains_key("x-pg-reply"));
+    assert_eq!(r.json::<Value>().await.unwrap()["type"],"error");
+}
