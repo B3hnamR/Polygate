@@ -136,7 +136,14 @@ async fn serves_live_https_with_hsts_over_loopback() {
     let _tls = super::native_tls_server::TEST_RUNTIME.lock().await;
     let (cert_pem, key_pem) = generate_self_signed_p256_pem();
     let dir = tempfile::tempdir().unwrap();
-    let router = Router::new().route("/health", get(|_: axum::Extension<super::native_tls_server::TlsConnection>| async { Json(json!({ "ok": true })) }));
+    let router = Router::new().route(
+        "/health",
+        get(
+            |_: axum::Extension<super::native_tls_server::TlsConnection>| async {
+                Json(json!({ "ok": true }))
+            },
+        ),
+    );
     let settings = json!({
         "https": {
             "mode": "manual",
@@ -345,4 +352,55 @@ async fn exercise_staged_installation(
     );
     assert!(!runtime_status().0);
     assert_eq!(load_settings(root).unwrap()["https"], *initial);
+}
+
+#[tokio::test]
+async fn disable_serializes_changes_and_retains_live_tls_when_vault_is_unavailable() {
+    use super::{native_https_ops as ops, native_tls_server as tls};
+    use crate::storage::{load_settings, save_settings};
+    let _lock = tls::TEST_RUNTIME.lock().await;
+    let (dir, state, _, _) = super::native_mcp_http::tests::fixture().await;
+    let (cert, key) = generate_self_signed_p256_pem();
+    let settings = json!({"providers":[],"https":{"mode":"manual","bindHost":"127.0.0.1","port":0,"certPem":cert,"keyPem":key,"redirect":false}});
+    save_settings(dir.path(), settings.clone()).unwrap();
+    let router = Router::new().route("/health", get(|| async { "ok" }));
+    let bound = start_or_reload(router, dir.path(), &settings)
+        .await
+        .unwrap();
+    let revision = tls::revision();
+    {
+        let _busy = ops::ISSUANCE.lock().await;
+        assert_eq!(ops::handle_disable(&state).status(), 409);
+    }
+    let missing = tempfile::tempdir().unwrap();
+    let mut broken = state.clone();
+    broken.backend.state_dir = missing.path().to_owned();
+    assert_eq!(ops::handle_disable(&broken).status(), 400);
+    assert_eq!(tls::revision(), revision);
+    assert_eq!(load_settings(dir.path()).unwrap(), settings);
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .danger_accept_invalid_certs(true)
+        .build()
+        .unwrap()
+        .get(format!("https://{bound}/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.text().await.unwrap(), "ok");
+    assert_eq!(ops::handle_disable(&state).status(), 200);
+    assert_eq!(load_settings(dir.path()).unwrap()["https"]["mode"], "off");
+    assert!(!runtime_status().0);
+    assert!(!tls::http_listener_active());
+    assert!(
+        tls::install(
+            dir.path(),
+            Some(&settings["https"]),
+            &settings["https"],
+            revision
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(load_settings(dir.path()).unwrap()["https"]["mode"], "off");
 }

@@ -589,7 +589,12 @@ async fn apply(
 }
 
 pub fn handle_disable(state: &StandaloneState) -> Response {
-    super::native_tls_server::stop();
+    let Ok(_guard) = ISSUANCE.try_lock() else {
+        return super::direct::json_response(
+            StatusCode::CONFLICT,
+            json!({"ok":false,"error":"HTTPS change already running."}),
+        );
+    };
     let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
         let root = settings.as_object_mut().ok_or("corrupt_settings")?;
         let slot = root.entry("https").or_insert_with(|| json!({}));
@@ -604,6 +609,7 @@ pub fn handle_disable(state: &StandaloneState) -> Response {
     );
     match res {
         Ok(Ok(())) => {
+            super::native_tls_server::stop();
             super::direct::json_response(StatusCode::OK, json!({ "ok": true, "httpUrl": http_url }))
         }
         Ok(Err(e)) => super::direct::json_response(StatusCode::BAD_REQUEST, json!({ "error": e })),
@@ -661,10 +667,10 @@ fn managed_renewal_due(root: &std::path::Path, tls: &Value, now: u64) -> bool {
 }
 
 async fn maintenance(client: reqwest::Client, state_dir: PathBuf) {
-    let _ = super::native_tls_server::until_stopped(super::native_tls_server::reload_registered(
-        &state_dir,
-    ))
-    .await;
+    let _ = super::native_tls_server::until_stopped(async {
+        let _guard = ISSUANCE.lock().await;
+        super::native_tls_server::reload_registered(&state_dir).await
+    }).await;
     tokio::time::sleep(FIRST_CHECK).await;
     let mut timer = tokio::time::interval(CHECK_INTERVAL);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
