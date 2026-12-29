@@ -2,26 +2,7 @@ use serde_json::{Value, json};
 use sqlx::SqliteConnection;
 use std::collections::HashMap;
 
-fn failure_message(raw: &str, status: i64) -> String {
-    let parsed: Value = serde_json::from_str(raw).unwrap_or_default();
-    let msg = parsed["error"]["message"]
-        .as_str()
-        .or(parsed["message"].as_str())
-        .or(parsed["error"].as_str())
-        .unwrap_or(raw);
-    let short: String = msg
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(160)
-        .collect();
-    if short.is_empty() {
-        format!("HTTP {status}")
-    } else {
-        short
-    }
-}
+use super::failure_message;
 
 fn normalize(msg: &str) -> String {
     let mut number = false;

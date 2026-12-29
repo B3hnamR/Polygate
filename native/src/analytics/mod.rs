@@ -19,6 +19,27 @@ pub async fn open(profile: &Path) -> sqlx::Result<SqlitePool> {
         .connect_with(options)
         .await
 }
+pub(crate) fn failure_message(raw: &str, status: i64) -> String {
+    let parsed: Value = serde_json::from_str(raw).unwrap_or_default();
+    let msg = parsed["error"]["message"]
+        .as_str()
+        .or(parsed["message"].as_str())
+        .or(parsed["error"].as_str())
+        .unwrap_or(raw);
+    let short: String = msg
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(160)
+        .collect();
+    if short.is_empty() {
+        format!("HTTP {status}")
+    } else {
+        short
+    }
+}
+
 pub(crate) fn display_name(kind: &str, id: &str, labels: &Value) -> String {
     match kind {
         "key" if id.is_empty() => "No key".into(),

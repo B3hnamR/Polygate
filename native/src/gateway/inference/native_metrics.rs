@@ -8,6 +8,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+#[path="metrics_rollups.rs"]
+mod rollups;
+
 const MAX_ROWS: usize = 500;
 const WINDOW:u64=48*3_600_000;
 
@@ -38,6 +41,7 @@ pub struct RequestRecord {
 pub struct MetricsStore {
     inner: Arc<Mutex<VecDeque<RequestRecord>>>,
     db_path: Option<PathBuf>,
+    retained: Arc<Mutex<Vec<rollups::Hour>>>,
 }
 
 use super::native_metrics_db::{
@@ -64,22 +68,39 @@ impl MetricsStore {
         Self {
             inner: Arc::new(Mutex::new(VecDeque::new())),
             db_path: Some(state_dir.join("activity.sqlite")),
+            retained:Default::default(),
         }
     }
 
     pub async fn hydrate_from_sqlite(&self) {
+        self.hydrate_at(super::native_keys::now_ms()).await;
+    }
+
+    async fn hydrate_at(&self, now: u64) {
         let Some(ref path) = self.db_path else {
             return;
         };
-        let loaded = super::native_metrics_db::load_window(path.clone(),super::native_keys::now_ms().saturating_sub(WINDOW)).await;
+        let loaded =
+            super::native_metrics_db::load_window(path.clone(), now.saturating_sub(WINDOW)).await;
+        // Preserve only totals missing from the detail table. These never
+        // supply invented provider labels, request timestamps or latency samples.
+        if let Ok(extra) = rollups::missing(path, now).await
+            && let Ok(mut retained) = self.retained.lock()
+        {
+            *retained = extra;
+        }
         if loaded.is_empty() {
             return;
         }
         if let Ok(mut g) = self.inner.lock() {
-            let mut ids=std::collections::HashSet::new();
-            let mut rows:Vec<_>=g.drain(..).chain(loaded).filter(|r|ids.insert(r.id.clone())).collect();
-            rows.sort_by_key(|r|r.time);
-            *g=rows.into();
+            let mut ids = std::collections::HashSet::new();
+            let mut rows: Vec<_> = g
+                .drain(..)
+                .chain(loaded)
+                .filter(|r| ids.insert(r.id.clone()))
+                .collect();
+            rows.sort_by_key(|r| r.time);
+            *g = rows.into();
         }
     }
 
@@ -109,6 +130,7 @@ impl MetricsStore {
     }
 
     pub fn clear(&self) {
+        if let Ok(mut retained)=self.retained.lock(){retained.clear();}
         if let Ok(mut g) = self.inner.lock() {
             g.clear();
         }
@@ -322,33 +344,57 @@ impl MetricsStore {
             .inner
             .lock()
             .map_or_else(|_| Vec::new(), |g| g.iter().cloned().collect());
-        let rows: Vec<&RequestRecord> = all_rows.iter().filter(|r| r.time >= cutoff).collect();
-        let previous_requests = all_rows
+        let rows: Vec<&RequestRecord> = all_rows
             .iter()
-            .filter(|r| r.time >= prev_cutoff && r.time < cutoff)
+            .filter(|r| r.time > cutoff && r.time <= now_ms)
+            .collect();
+        let mut previous_requests = all_rows
+            .iter()
+            .filter(|r| r.time > prev_cutoff && r.time <= cutoff)
             .count() as u64;
-        let total = rows.len() as u64;
-        let errors = rows.iter().filter(|r| r.status >= 400).count() as u64;
+        let mut total = rows.len() as u64;
+        let mut errors = rows.iter().filter(|r| r.status >= 400).count() as u64;
+        let mut input_tokens: u64 = rows.iter().map(|r| r.input_tokens).sum();
+        let mut output_tokens: u64 = rows.iter().map(|r| r.output_tokens).sum();
+        let mut elapsed: u64 = rows.iter().map(|r| r.ms).sum();
+        let mut hourly_map = BTreeMap::<u64, (u64, u64, u64, u64)>::new();
+        if hours == 24
+            && let Ok(retained) = self.retained.lock()
+        {
+            let future = all_rows
+                .iter()
+                .any(|r| r.time > now_ms && r.time / bucket_ms == now_ms / bucket_ms);
+            for h in retained.iter() {
+                if h.start > prev_cutoff && h.start + bucket_ms - 1 <= cutoff {
+                    previous_requests += h.n;
+                }
+                if h.start <= cutoff
+                    || h.start > now_ms
+                    || (future && h.start / bucket_ms == now_ms / bucket_ms)
+                {
+                    continue;
+                }
+                total += h.n;
+                errors += h.errors;
+                input_tokens += h.input;
+                output_tokens += h.output;
+                elapsed += h.ms;
+                hourly_map.insert(h.start, (h.n, h.errors, h.input + h.output, h.ms));
+            }
+        }
         let ok = total.saturating_sub(errors);
         let success_rate = if total > 0 {
             Some(((ok as f64 / total as f64) * 1000.0).round() / 10.0)
         } else {
             None
         };
-        let input_tokens: u64 = rows.iter().map(|r| r.input_tokens).sum();
-        let output_tokens: u64 = rows.iter().map(|r| r.output_tokens).sum();
         let mut latencies: Vec<u64> = rows
             .iter()
             .filter(|r| r.status < 400)
             .map(|r| r.ms)
             .collect();
         latencies.sort_unstable();
-        let avg_ms = rows
-            .iter()
-            .map(|r| r.ms)
-            .sum::<u64>()
-            .checked_div(total)
-            .unwrap_or(0);
+        let avg_ms = elapsed.checked_div(total).unwrap_or(0);
         let speed_out: u64 = rows
             .iter()
             .filter(|r| r.status < 400 && r.output_tokens > 0 && r.ms > 0)
@@ -364,7 +410,6 @@ impl MetricsStore {
         } else {
             0.0
         };
-        let mut hourly_map = BTreeMap::<u64, (u64, u64, u64, u64)>::new();
         let mut model_map = BTreeMap::<String, (u64, u64, u64, u64)>::new();
         let mut route_map = BTreeMap::<String, (u64, u64, u64)>::new();
         let mut provider_map = BTreeMap::<String, (u64, u64, u64, u64)>::new();
@@ -414,7 +459,7 @@ impl MetricsStore {
             }
 
             *status_map.entry(r.status).or_insert(0) += 1;
-            if !r.key.is_empty() {
+            {
                 let k = key_map.entry(r.key.clone()).or_default();
                 k.0 += 1;
                 if r.status >= 400 {
@@ -433,11 +478,7 @@ impl MetricsStore {
             }
 
             if r.status >= 400 && r.status != 499 {
-                let msg = if r.error.is_empty() {
-                    format!("HTTP {}", r.status)
-                } else {
-                    r.error.clone()
-                };
+                let msg = crate::analytics::failure_message(&r.error, i64::from(r.status));
                 let fkey = normalize_failure_key(r.status, &msg);
                 let f = failure_map
                     .entry(fkey)
@@ -502,7 +543,7 @@ impl MetricsStore {
             .into_iter()
             .take(8)
             .map(|(key, (requests, errors, tokens))| {
-                json!({ "key": key, "name": key, "requests": requests, "errors": errors, "tokens": tokens })
+                json!({ "key": key, "name": if key.is_empty(){"No key"}else{key.as_str()}, "requests": requests, "errors": errors, "tokens": tokens })
             })
             .collect();
         let mut by_acct_vec: Vec<_> = account_map.into_iter().collect();
