@@ -440,6 +440,24 @@ tested('ported','preview_agrees_with_inference_on_tools_and_explicit_models','ca
 tested('ported','automatic_capability_filters_relax_only_when_nothing_matches','capability-auto:56 capability-auto:64')
 tested('ported','disabled_provider_returns_model_not_found_before_dispatch','core:639')
 tested('ported','local_unavailability_does_not_penalize_a_model','core:628')
+tested('ported','pool_rotates_deep_ready_peers_and_records_a_model_refusal','core:890')
+tested('partial',['pool_rotates_deep_ready_peers_and_records_a_model_refusal','model_probe_health_does_not_leak_between_providers'],'core:873')
+tested('partial','pool_standby_restores_the_original_route_after_reselection','core:558')
+tested('ported','all_configured_provider_paths_migrate_once_and_conflicts_preserve_both_files','v2-storage:85 v2-storage:113')
+tested('ported','conflict_in_another_folder_prevents_any_move','v2-storage:100')
+tested('ported',['provider_secrets_are_isolated_from_manifest_and_custom_names_are_hashed','interrupted_switch_cleans_only_new_files'],'v2-storage:34')
+tested('ported','interrupted_switch_cleans_only_new_files','v2-storage:55')
+tested('ported','invalid_inputs_or_lost_key_cannot_replace_settings','v2-storage:75')
+tested('ported','snapshot_is_independent_and_never_overwritten','v2-storage:67')
+tested('ported','restore_validates_mcp_identities_and_keeps_local_programs_for_old_backups','backend-state-regressions:66')
+tested('partial','restore_validates_mcp_identities_and_keeps_local_programs_for_old_backups','backend-state-regressions:55')
+tested('ported',['previews_normalize_client_requests_and_require_admin_access','preview_agrees_with_inference_on_tools_and_explicit_models'],'route-preview:45 route-preview:54 route-preview:103')
+tested('ported','previews_resolve_priority_before_grants_and_keep_chain_positions','route-preview:41 route-preview:60 route-preview:89')
+tested('partial','previews_resolve_priority_before_grants_and_keep_chain_positions','route-preview:26 route-preview:37')
+tested('ported','previews_match_scoped_qwenwork_aliases_without_exposing_the_prompt','route-preview:71')
+tested('ported','automatic_capability_filters_relax_only_when_nothing_matches','review-integration:87')
+tested('ported','preview_and_dispatch_reach_a_fourth_model_after_unavailable_routes','review-integration:94')
+tested('ported','preview_uses_composed_tools_and_the_selected_client_key','review-integration:105')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
@@ -488,6 +506,7 @@ const nativeChecks = new Map([
   ['preview-reference.fixture',['preview_agrees_with_inference_on_tools_and_explicit_models','chain_deduplicates_and_preserves_named_order','routing_smoke_selects_retries_resolves_and_reconciles']],
   ['catalog-replies.fixture',['incomplete_catalog_retains_previous_rows_and_invalid_inputs_cannot_publish','compatible_omissions_keep_recent_success_and_revive_absent_models','overlapping_discoveries_and_dashboard_edits_discard_stale_responses','catalog_parity']],
   ['pool-selection.fixture',['paid_models_require_explicit_workbuddy_selection','workbuddy_sync_requires_explicit_paid_models_and_drops_stale_choices']],
+  ['verify-pool',['pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal','pool_rotates_deep_ready_peers_and_records_a_model_refusal','model_probe_health_does_not_leak_between_providers']],
   ['check-mcp-program',['supervisor_pipe_environment_and_tree']],
   ['reference/access-smoke',['access_smoke_counts_only_accepted_model_calls']],
   ['reference/token-smoke',['token_smoke_reconciles_budget_rate_cancel_and_invalid_usage',
@@ -500,8 +519,7 @@ const nativeChecks = new Map([
   ['vault-reader.fixture',['offline_provider_snapshot']]
 ])
 const extraScripts = {
-  'reference/mail-contract':'obsolete / worker-only TypeScript type compatibility',
-  'verify-pool':'pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal'
+  'reference/mail-contract':'obsolete / worker-only TypeScript type compatibility'
 }
 const scriptTable = scripts.map(s=>{
   const id=s.file.slice(8,-3)
