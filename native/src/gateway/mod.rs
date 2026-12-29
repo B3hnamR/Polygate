@@ -201,6 +201,8 @@ mod native_mail_worker_tests;
 mod native_mcp_builtin;
 #[path = "../networking/lantern/native_lantern.rs"]
 mod native_lantern;
+#[path = "server/mcp_reply.rs"]
+mod mcp_reply;
 #[path = "server/native_mcp_client.rs"]
 mod native_mcp_client;
 #[path = "server/mcp_exit.rs"]

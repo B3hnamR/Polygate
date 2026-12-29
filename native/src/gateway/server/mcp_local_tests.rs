@@ -97,3 +97,13 @@ fn refresh_publishes_only_latest_enabled_server_revision() {
         }
     }
 }
+
+#[tokio::test]
+async fn local_reply_keeps_split_unicode() {
+    let text = json!({"id":1,"result":"你好 🌍"}).to_string() + "\n";
+    let mut reader = BufReader::with_capacity(1, text.as_bytes());
+    let result = read_stdio_for_id(&mut reader, 1, Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert_eq!(result["result"], "你好 🌍");
+}

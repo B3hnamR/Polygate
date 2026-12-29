@@ -11,32 +11,6 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-fn parse_sse_or_json(content_type: &str, text: &str) -> Result<Value, String> {
-    if content_type.contains("text/event-stream") || text.trim_start().starts_with("data:") {
-        let mut last_json: Option<Value> = None;
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if let Some(data) = trimmed.strip_prefix("data:") {
-                let d = data.trim();
-                if d.is_empty() || d == "[DONE]" {
-                    continue;
-                }
-                if let Ok(v) = serde_json::from_str::<Value>(d) {
-                    if v.get("result").is_some() || v.get("error").is_some() {
-                        return Ok(v);
-                    }
-                    last_json = Some(v);
-                }
-            }
-        }
-        if let Some(v) = last_json {
-            return Ok(v);
-        }
-        return Err("Empty SSE MCP response".to_owned());
-    }
-    serde_json::from_str(text).map_err(|e| e.to_string())
-}
-
 async fn send_http_once(
     client: &reqwest::Client,
     url: &str,
@@ -76,11 +50,7 @@ async fn send_http_once(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let text = resp.text().await.map_err(|e| e.to_string())?;
-    if text.trim().is_empty() {
-        return Ok(Some((next_sid, json!({}))));
-    }
-    let doc = parse_sse_or_json(&ct, &text)?;
+    let doc = super::mcp_reply::read(resp.bytes_stream(), ct.contains("text/event-stream"), &payload["id"]).await?;
     Ok(Some((next_sid, doc)))
 }
 
@@ -380,7 +350,7 @@ async fn write_stdio_msg(stdin: &mut tokio::process::ChildStdin, msg: Value) -> 
 }
 
 async fn read_stdio_for_id(
-    reader: &mut BufReader<tokio::process::ChildStdout>,
+    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
     wanted_id: u64,
     timeout: Duration,
 ) -> Result<Value, String> {
