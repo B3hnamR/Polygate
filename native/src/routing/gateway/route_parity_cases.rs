@@ -506,3 +506,46 @@ async fn direct_probe_distinguishes_rate_limits_and_recovers_on_a_real_answer() 
     assert_eq!(route()["status"], "healthy");
     assert!(route().get("exhaustedUntil").is_none());
 }
+
+#[tokio::test]
+async fn route_test_refuses_invalid_targets_before_dispatch_and_describes_failed_connections() {
+    let capture = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", capture.local_addr().unwrap());
+    let settings = json!({"enabled":true,"routeId":"direct","routes":[{"id":"direct","kind":"direct","enabled":true},{"id":"dead","kind":"proxy","enabled":true,"url":"http://127.0.0.1:0"},{"id":"off","kind":"proxy","enabled":false,"url":base},{"id":"worker","kind":"relay","enabled":true,"only":"kilo","url":base}],
+ "providers":[{"id":"a","kind":"openai","enabled":true,"baseUrl":base},{"id":"b","kind":"openai","enabled":false,"baseUrl":base}]});
+    let (state, _dir) = make_test_state(settings).await;
+    for req in [
+        json!({}),
+        json!({"id":null}),
+        json!({"id":123}),
+        json!({"id":{}}),
+        json!({"id":""}),
+        json!({"id":"off"}),
+        json!({"id":"worker"}),
+        json!({"id":"direct","providerId":"b"}),
+        json!({"id":"direct","providerId":"missing"}),
+    ] {
+        assert_eq!(
+            super::native_route_test::handle(&state, &req).await.0,
+            400,
+            "{req}"
+        );
+    }
+    assert_eq!(
+        super::native_route_test::handle(&state, &json!({"id":"missing"}))
+            .await
+            .0,
+        404
+    );
+    let (status, body) =
+        super::native_route_test::handle(&state, &json!({"id":"dead","providerId":"a"})).await;
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(body["error"]["type"], "route_unreachable");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Could not connect")
+    );
+    assert!(futures_util::FutureExt::now_or_never(capture.accept()).is_none());
+}

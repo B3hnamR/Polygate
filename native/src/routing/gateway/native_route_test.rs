@@ -224,7 +224,11 @@ async fn probe_single_exit(
             ))
         }
         .await;
-        let (status, doc) = result.unwrap_or((502, Value::Null));
+        let Some((status, doc)) = result else {
+            return json!({"ok":false,"status":502,"chat":"unknown","provider":prov_name,
+                "summary":format!("Could not connect through {route_name}. Check the route and provider address."),
+                "error":{"type":"route_unreachable","message":format!("Could not connect through {route_name}. Check the route and provider address.")}});
+        };
         if !(200..300).contains(&status) {
             return json!({"ok":false,"status":status,"chat":"unknown","provider":prov_name,"summary":format!("{route_name}: model listing failed (HTTP {status}).")});
         }
@@ -308,11 +312,9 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
     }
 
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-    let route_id = val
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("direct");
+    let Some(route_id) = val["id"].as_str().filter(|s| !s.trim().is_empty()) else {
+        return (StatusCode::BAD_REQUEST,json!({"ok":false,"error":{"message":"Say which route to test."}}));
+    };
     let route_name = route_display_name(&settings, route_id);
     let route_obj = settings
         .get("routes")
@@ -336,7 +338,10 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
                 | "proxy-pool"
         )
     {
-        return (StatusCode::BAD_REQUEST,json!({"ok":false,"chat":"unknown","summary":format!("Unknown route {route_id}")}));
+        return (StatusCode::NOT_FOUND,json!({"ok":false,"chat":"unknown","error":{"message":"Route not found"},"summary":format!("Unknown route {route_id}")}));
+    }
+    if route_obj.is_some_and(|r| r["enabled"] == false) {
+        return (StatusCode::BAD_REQUEST,json!({"ok":false,"error":{"message":"Route is disabled"}}));
     }
     let route_url = route_obj
         .and_then(|r| r.get("url").and_then(Value::as_str))
@@ -352,6 +357,8 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
             if let Some(pid) = req_pid {
                 arr.iter()
                     .find(|p| p.get("id").and_then(Value::as_str) == Some(pid))
+            } else if route_obj.is_some_and(|r| r["only"] == "kilo") {
+                arr.iter().find(|p|p["enabled"] == true && p["kind"] == "kilo")
             } else {
                 arr.iter()
                     .find(|p| {
@@ -554,9 +561,10 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
                 0,
             );
             return (
-                StatusCode::OK,
+                StatusCode::BAD_GATEWAY,
                 json!({
                     "ok": false,
+                    "error":{"type":"route_unreachable","message":format!("Could not connect through {route_name} ({e}).")},
                     "status": 502,
                     "latency": 0,
                     "latencyMs": 0,
@@ -587,7 +595,8 @@ pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value)
         res["chat"].as_str().unwrap_or("unknown"),
         res["latency"].as_u64().unwrap_or(0),
     );
-    (StatusCode::OK, res)
+    let status = if res["error"]["type"]=="route_unreachable" { StatusCode::BAD_GATEWAY } else { StatusCode::OK };
+    (status, res)
 }
 
 pub(super) async fn probe_chat(
