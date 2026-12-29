@@ -15,7 +15,7 @@ use axum::response::Response;
 use axum::routing::get;
 use serde_json::{Value, json};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
@@ -56,7 +56,8 @@ fn job_start() {
 
 pub(super) fn job_step(msg: &str, level: &str) {
     if let Ok(mut j) = job_state().lock() {
-        j.steps.push(json!({ "t": now_ms(), "msg": msg, "level": level }));
+        j.steps
+            .push(json!({ "t": now_ms(), "msg": msg, "level": level }));
         if j.steps.len() > 60 {
             j.steps.remove(0);
         }
@@ -108,11 +109,7 @@ pub async fn detect_public_ip(client: &reqwest::Client) -> Option<String> {
         "https://api.ipify.org",
         "https://ifconfig.me/ip",
     ] {
-        if let Ok(resp) = client
-            .get(url)
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await
+        if let Ok(resp) = client.get(url).timeout(Duration::from_secs(5)).send().await
             && resp.status().is_success()
             && let Ok(text) = resp.text().await
         {
@@ -134,8 +131,15 @@ pub async fn detect_public_ip(client: &reqwest::Client) -> Option<String> {
 /// RAII guard for the temporary ACME HTTP-01 challenge listener on `0.0.0.0:{port}`.
 pub struct Http01Guard {
     shutdown: Option<oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
 }
 
+impl Http01Guard {
+    pub(super) async fn close(mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+    }
+}
 impl Drop for Http01Guard {
     fn drop(&mut self) {
         if let Some(tx) = self.shutdown.take() {
@@ -149,11 +153,7 @@ pub async fn spawn_http01_listener(port: u16) -> Result<Http01Guard, String> {
         "/.well-known/acme-challenge/{token}",
         get(|AxumPath(token): AxumPath<String>| async move {
             match native_acme::lookup_http01_challenge(&token) {
-                Some(key_auth) => (
-                    StatusCode::OK,
-                    [("content-type", "text/plain")],
-                    key_auth,
-                ),
+                Some(key_auth) => (StatusCode::OK, [("content-type", "text/plain")], key_auth),
                 None => (
                     StatusCode::NOT_FOUND,
                     [("content-type", "text/plain")],
@@ -167,14 +167,17 @@ pub async fn spawn_http01_listener(port: u16) -> Result<Http01Guard, String> {
         .await
         .map_err(|e| format!("Could not listen on port {port} for ACME HTTP-01 ({e})"))?;
     let (tx, rx) = oneshot::channel::<()>();
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         let _ = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
                 let _ = rx.await;
             })
             .await;
     });
-    Ok(Http01Guard { shutdown: Some(tx) })
+    Ok(Http01Guard {
+        shutdown: Some(tx),
+        task,
+    })
 }
 
 // --- Pure-Rust minimal X.509 DER validity parser (zero extra crates) ---
@@ -433,10 +436,9 @@ pub(super) fn status_at(state: &StandaloneState, prefix: &str) -> Response {
 
 pub async fn handle_apply(state: &StandaloneState, val: Value) -> Response {
     let state_dir = state.backend.state_dir.clone();
-    let prev_https = crate::storage::load_settings(&state_dir)
-        .and_then(|s| s.get("https").cloned());
-    let mut pem_to_write: Option<(String, String)> = None;
-    let mut applied_mode = String::from("off");
+    let prev_https =
+        crate::storage::load_settings(&state_dir).and_then(|s| s.get("https").cloned());
+    let revision = super::native_tls_server::revision();
     let mut detected_ip: Option<String> = None;
 
     if val.get("mode").and_then(Value::as_str) == Some("ip")
@@ -449,13 +451,12 @@ pub async fn handle_apply(state: &StandaloneState, val: Value) -> Response {
         detected_ip = detect_public_ip(&state.backend.client).await;
     }
 
-    let res = crate::storage::update_settings(&state_dir, |settings| {
-        let root = settings.as_object_mut().ok_or("corrupt_settings")?;
-        let slot = root.entry("https").or_insert_with(|| json!({}));
+    let mut candidate = prev_https.clone().unwrap_or(json!({}));
+    let res = (|| {
+        let slot = &mut candidate;
         if let (Some(dst), Some(src)) = (slot.as_object_mut(), val.as_object()) {
             for (k, v) in src {
-                if matches!(k.as_str(), "keyPem" | "certPem")
-                    && v.as_str() == Some("••••••••")
+                if matches!(k.as_str(), "keyPem" | "certPem") && v.as_str() == Some("••••••••")
                 {
                     continue;
                 }
@@ -469,12 +470,14 @@ pub async fn handle_apply(state: &StandaloneState, val: Value) -> Response {
             *slot = val;
         }
         let mode = slot.get("mode").and_then(Value::as_str).unwrap_or("off");
-        applied_mode = mode.to_owned();
+
         if mode == "ip" {
             let ip_val = slot.get("ip").and_then(Value::as_str).unwrap_or("").trim();
             let parsed: Ipv4Addr = ip_val.parse().map_err(|_| "invalid_ip")?;
             if is_private_ipv4(parsed) {
-                return Err("That is not a public IPv4 address, so a certificate cannot be issued for it.");
+                return Err(
+                    "That is not a public IPv4 address, so a certificate cannot be issued for it.",
+                );
             }
         } else if matches!(mode, "manual" | "custom" | "acme" | "domain") {
             let mut check = slot.clone();
@@ -486,98 +489,67 @@ pub async fn handle_apply(state: &StandaloneState, val: Value) -> Response {
                     co.insert("mode".into(), json!("acme"));
                 }
             }
-            if let Ok(cfg) = serde_json::from_value::<HttpsConfig>(check) {
-                native_https::validate_https_config(&cfg)?;
-            }
-        }
-        if matches!(mode, "manual" | "custom")
-            && let (Some(cert), Some(key)) = (
-                slot.get("certPem").and_then(Value::as_str),
-                slot.get("keyPem").and_then(Value::as_str),
-            )
-            && !cert.is_empty()
-            && !key.is_empty()
-        {
-            pem_to_write = Some((cert.to_owned(), key.to_owned()));
+            let cfg =
+                serde_json::from_value::<HttpsConfig>(check).map_err(|_| "invalid_https_config")?;
+            native_https::validate_https_config(&cfg)?;
+        } else if mode != "off" {
+            return Err("invalid_https_mode");
         }
         Ok::<_, &'static str>(())
-    });
-
-    match res {
-        Ok(Ok(())) => {
-            job_start();
-            if let Some((cert, key)) = pem_to_write {
-                if let Err(e) = native_acme::write_pem_pair(&state_dir, "manual", &cert, &key) {
-                    rollback_https(&state_dir, prev_https);
-                    job_finish(e, "");
-                    return super::direct::json_response(
-                        StatusCode::BAD_REQUEST,
-                        json!({ "ok": false, "error": e }),
-                    );
-                }
-                if let Some((nb, na)) = parse_cert_validity(&cert) {
-                    let _ = crate::storage::update_settings(&state_dir, |s| {
-                        if let Some(h) = s.get_mut("https").and_then(Value::as_object_mut) {
-                            h.insert("issuedAt".into(), json!(nb));
-                            h.insert("expiresAt".into(), json!(na));
-                        }
-                        Ok::<_, ()>(())
-                    });
-                }
-            }
-            if matches!(applied_mode.as_str(), "domain" | "ip" | "acme") {
-                job_step("Requesting certificate from ACME authority…", "info");
-                let (code, acme_body) =
-                    native_acme::renew_from_settings(&state.backend.client, &state_dir).await;
-                if code >= 400 || acme_body.get("ok").and_then(Value::as_bool) != Some(true) {
-                    let msg = acme_body
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("ACME issuance failed");
-                    rollback_https(&state_dir, prev_https);
-                    job_finish(msg, "");
-                    let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
-                    return super::direct::json_response(status, acme_body);
-                }
-                job_step("Certificate issued and saved.", "ok");
-            }
-            if let Err(e) = super::native_tls_server::reload_registered(&state_dir).await
-                && applied_mode != "off"
-            {
-                job_finish(&e, "");
-                return super::direct::json_response(
-                    StatusCode::BAD_REQUEST,
-                    json!({ "ok": false, "error": e }),
-                );
-            }
-            job_finish("", "");
-            super::direct::json_response(StatusCode::OK, json!({ "ok": true }))
-        }
-        Ok(Err(e)) => super::direct::json_response(
+    })();
+    if let Err(e) = res {
+        return super::direct::json_response(
             StatusCode::BAD_REQUEST,
-            json!({ "ok": false, "error": e }),
-        ),
-        Err(_) => super::direct::json_response(
-            StatusCode::BAD_REQUEST,
-            json!({ "ok": false, "error": "save_failed" }),
-        ),
+            json!({"ok":false,"error":e}),
+        );
     }
-}
-
-fn rollback_https(state_dir: &Path, prev: Option<Value>) {
-    let _ = crate::storage::update_settings(state_dir, |s| {
-        if let Some(root) = s.as_object_mut() {
-            match prev {
-                Some(p) => {
-                    root.insert("https".into(), p);
-                }
-                None => {
-                    root.remove("https");
-                }
+    if revision != super::native_tls_server::revision() {
+        return super::direct::json_response(
+            StatusCode::CONFLICT,
+            json!({"ok":false,"error":"HTTPS settings changed."}),
+        );
+    }
+    job_start();
+    let (code, doc) = match candidate["mode"].as_str() {
+        Some("domain" | "ip" | "acme") => {
+            job_step("Requesting certificate from ACME authority…", "info");
+            native_acme::renew_candidate(
+                &state.backend.client,
+                &state_dir,
+                prev_https.as_ref(),
+                candidate,
+                revision,
+            )
+            .await
+        }
+        Some("manual" | "custom") => {
+            if let Some((nb, na)) = candidate["certPem"].as_str().and_then(parse_cert_validity) {
+                candidate["issuedAt"] = json!(nb);
+                candidate["expiresAt"] = json!(na);
+            }
+            match super::native_tls_server::install(
+                &state_dir,
+                prev_https.as_ref(),
+                &candidate,
+                revision,
+            )
+            .await
+            {
+                Ok(()) => (200, json!({"ok":true})),
+                Err(e) => (400, json!({"ok":false,"error":e})),
             }
         }
-        Ok::<_, ()>(())
-    });
+        Some("off") => {
+            job_finish("", "");
+            return handle_disable(state);
+        }
+        _ => (400, json!({"error":"invalid_https_mode"})),
+    };
+    job_finish(doc["error"].as_str().unwrap_or(""), "");
+    super::direct::json_response(
+        StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY),
+        doc,
+    )
 }
 
 pub fn handle_disable(state: &StandaloneState) -> Response {
@@ -590,12 +562,14 @@ pub fn handle_disable(state: &StandaloneState) -> Response {
     });
     let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let raw = s.get("https").cloned().unwrap_or(json!({}));
-    let http_url = super::dashboard_path::address(default_http_url(state, &raw, ""), &super::dashboard_path::configured());
+    let http_url = super::dashboard_path::address(
+        default_http_url(state, &raw, ""),
+        &super::dashboard_path::configured(),
+    );
     match res {
-        Ok(Ok(())) => super::direct::json_response(
-            StatusCode::OK,
-            json!({ "ok": true, "httpUrl": http_url }),
-        ),
+        Ok(Ok(())) => {
+            super::direct::json_response(StatusCode::OK, json!({ "ok": true, "httpUrl": http_url }))
+        }
         Ok(Err(e)) => super::direct::json_response(StatusCode::BAD_REQUEST, json!({ "error": e })),
         Err(_) => {
             super::direct::json_response(StatusCode::BAD_REQUEST, json!({ "error": "save_failed" }))
@@ -609,7 +583,10 @@ pub fn spawn_auto_renew_task(client: reqwest::Client, state_dir: PathBuf) {
         loop {
             tokio::time::sleep(Duration::from_secs(86_400)).await;
             let s = crate::storage::load_settings(&state_dir).unwrap_or(json!({}));
-            let mode = s.pointer("/https/mode").and_then(Value::as_str).unwrap_or("off");
+            let mode = s
+                .pointer("/https/mode")
+                .and_then(Value::as_str)
+                .unwrap_or("off");
             if !matches!(mode, "acme" | "domain" | "ip") {
                 continue;
             }
@@ -621,7 +598,6 @@ pub fn spawn_auto_renew_task(client: reqwest::Client, state_dir: PathBuf) {
             let days_left = expires_at.saturating_sub(now) / DAY_MS;
             if expires_at == 0 || days_left <= 30 {
                 let _ = native_acme::renew_from_settings(&client, &state_dir).await;
-                let _ = super::native_tls_server::reload_registered(&state_dir).await;
             }
         }
     });

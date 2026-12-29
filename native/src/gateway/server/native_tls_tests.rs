@@ -133,6 +133,7 @@ fn validates_cert_and_key_pair_and_rejects_mismatch() {
 
 #[tokio::test]
 async fn serves_live_https_with_hsts_over_loopback() {
+    let _tls = super::native_tls_server::TEST_RUNTIME.lock().await;
     let (cert_pem, key_pem) = generate_self_signed_p256_pem();
     let dir = tempfile::tempdir().unwrap();
     let router = Router::new().route("/health", get(|| async { Json(json!({ "ok": true })) }));
@@ -247,6 +248,8 @@ async fn serves_live_https_with_hsts_over_loopback() {
         .unwrap();
     assert_eq!(answer.text().await.unwrap(), "fixture.authorization");
     super::native_acme::clear_http01_challenge(token);
+    exercise_staged_installation(&settings["https"], occupied, bound).await;
+    super::native_tls_server::clear_test_router();
     stop();
     assert!(!runtime_status().0);
     assert!(!super::native_tls_server::serves_challenges(redirect));
@@ -282,4 +285,64 @@ async fn legacy_pair_journal_wins_over_mixed_files_and_inline_values() {
             );
         }
     }
+}
+
+async fn exercise_staged_installation(
+    initial: &serde_json::Value,
+    busy: u16,
+    bound: std::net::SocketAddr,
+) {
+    use super::{native_acme as acme, native_tls_server as tls};
+    use crate::storage::{load_settings, save_settings};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::write(root.join("vault.key"), [0x76; 32]).unwrap();
+    save_settings(root, json!({"providers":[]})).unwrap();
+    tls::register_router(Router::new());
+    let mut candidate = initial.clone();
+    candidate["port"] = json!(busy);
+    assert!(
+        tls::install(root, None, &candidate, tls::revision())
+            .await
+            .is_err()
+    );
+    assert!(!acme::pair_present(root, "manual"));
+    assert!(load_settings(root).unwrap().get("https").is_none());
+    tls::install(root, None, initial, tls::revision())
+        .await
+        .unwrap();
+    let pair = acme::read_pem_pair(root, "manual");
+    assert_eq!(pair.0.as_deref(), initial["certPem"].as_str());
+    assert_eq!(pair.1.as_deref(), initial["keyPem"].as_str());
+    let (cert, key) = generate_self_signed_p256_pem();
+    candidate["certPem"] = json!(cert);
+    candidate["keyPem"] = json!(key);
+    for mode in ["manual", "acme", "ip"] {
+        candidate["mode"] = json!(mode);
+        let err = tls::install(root, Some(initial), &candidate, tls::revision())
+            .await
+            .unwrap_err();
+        assert!(err.contains("Cannot bind"), "{err}");
+        assert_eq!(acme::read_pem_pair(root, "manual"), pair);
+        assert!(!acme::pair_present(root, "ip"));
+        assert!(!acme::pair_present(root, "acme"));
+        assert_eq!(load_settings(root).unwrap()["https"], *initial);
+        assert_eq!(runtime_status().1, Some(bound.to_string()));
+    }
+    candidate["port"] = json!(bound.port());
+    assert!(
+        tls::install(root, None, &candidate, tls::revision())
+            .await
+            .is_err()
+    );
+    assert!(!acme::pair_present(root, "ip"));
+    let old = tls::revision();
+    stop();
+    assert!(
+        tls::install(root, Some(initial), &candidate, old)
+            .await
+            .is_err()
+    );
+    assert!(!runtime_status().0);
+    assert_eq!(load_settings(root).unwrap()["https"], *initial);
 }

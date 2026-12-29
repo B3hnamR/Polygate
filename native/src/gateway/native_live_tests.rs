@@ -23,6 +23,7 @@ use tokio::net::TcpListener;
 
 #[tokio::test]
 async fn live_executors_probe_routes_mcp_kilo_freebuff_breaker_and_browser_spec() {
+    let _tls = super::native_tls_server::TEST_RUNTIME.lock().await;
     // 1. Spawn real loopback upstream services (route target, MCP JSON-RPC, Kilo catalog, Freebuff catalog).
     let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_addr = upstream_listener.local_addr().unwrap();

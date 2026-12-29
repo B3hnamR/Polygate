@@ -314,6 +314,44 @@ pub fn write_pem_pair(
     fs::remove_file(&jp).map_err(|_| "journal_commit_failed")
 }
 
+// Publish only after bind and certificate validation. Hold the vault write lock
+// during the compare and pair write so concurrent edits cannot be overwritten.
+pub(super) fn save_candidate(
+    state_dir: &Path,
+    expected: Option<&Value>,
+    candidate: &Value,
+) -> Result<(), String> {
+    let id = match candidate["mode"].as_str() {
+        Some("manual" | "custom") => "manual",
+        Some("ip") => "ip",
+        Some("domain" | "acme") => "acme",
+        _ => return Err("Unsupported HTTPS mode".into()),
+    };
+    let cert = candidate["certPem"].as_str().ok_or("Missing certificate")?;
+    let key = candidate["keyPem"].as_str().ok_or("Missing key")?;
+    let mut previous = None;
+    let result = crate::storage::update_settings(state_dir, |s| {
+        if s.get("https") != expected {
+            return Err("HTTPS settings changed during installation.");
+        }
+        previous = Some(read_pem_pair(state_dir, id));
+        write_pem_pair(state_dir, id, cert, key)?;
+        s["https"] = candidate.clone();
+        Ok(())
+    });
+    match result {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(reason)) => Err(reason.into()),
+        Err(_) => {
+            if let Some((old_cert, old_key)) = previous {
+                let journal = json!({"cert":old_cert,"key":old_key});
+                atomic_write(&journal_path(state_dir, id), journal.to_string().as_bytes())?;
+            }
+            Err("Could not save HTTPS settings.".into())
+        }
+    }
+}
+
 fn challenges() -> &'static Mutex<HashMap<String, String>> {
     static MAP: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
@@ -435,6 +473,27 @@ pub async fn issue_certificate(
     cert_pkcs8: &[u8],
     state_dir: &Path,
     store_id: &str,
+    email: Option<&str>,
+) -> Result<(String, String), String> {
+    let (cert, key) = request_pair(
+        client,
+        directory_url,
+        identifier,
+        acct_pkcs8,
+        cert_pkcs8,
+        email,
+    )
+    .await?;
+    write_pem_pair(state_dir, store_id, &cert, &key).map_err(str::to_owned)?;
+    Ok((cert, key))
+}
+
+async fn request_pair(
+    client: &reqwest::Client,
+    directory_url: &str,
+    identifier: Identifier<'_>,
+    acct_pkcs8: &[u8],
+    cert_pkcs8: &[u8],
     email: Option<&str>,
 ) -> Result<(String, String), String> {
     let dir: Value = client
@@ -636,7 +695,7 @@ pub async fn issue_certificate(
     .await?;
     let key_b64 = b64std_pem(cert_pkcs8);
     let key_pem = format!("-----BEGIN PRIVATE KEY-----\n{key_b64}\n-----END PRIVATE KEY-----\n");
-    write_pem_pair(state_dir, store_id, &cert_pem, &key_pem).map_err(str::to_owned)?;
+
     Ok((cert_pem, key_pem))
 }
 
@@ -673,7 +732,24 @@ fn load_or_create_account_key(state_dir: &Path, directory_url: &str) -> Result<V
 /// Runs ACME renewal directly from `settings.https` and persists the resulting PEM pair.
 pub async fn renew_from_settings(client: &reqwest::Client, state_dir: &Path) -> (u16, Value) {
     let settings = crate::storage::load_settings(state_dir).unwrap_or(json!({}));
-    let https = settings.get("https").cloned().unwrap_or(json!({}));
+    let previous = settings.get("https");
+    renew_candidate(
+        client,
+        state_dir,
+        previous,
+        previous.cloned().unwrap_or(json!({})),
+        super::native_tls_server::revision(),
+    )
+    .await
+}
+
+pub(super) async fn renew_candidate(
+    client: &reqwest::Client,
+    state_dir: &Path,
+    previous: Option<&Value>,
+    mut https: Value,
+    revision: u64,
+) -> (u16, Value) {
     let mode = https
         .get("mode")
         .and_then(Value::as_str)
@@ -709,7 +785,7 @@ pub async fn renew_from_settings(client: &reqwest::Client, state_dir: &Path) -> 
         .unwrap_or_else(|| default_directory_url(staging))
         .to_owned();
 
-    let (store_id, parsed_ip) = match mode.as_str() {
+    let (_store_id, parsed_ip) = match mode.as_str() {
         "off" => {
             return (
                 400,
@@ -796,18 +872,19 @@ pub async fn renew_from_settings(client: &reqwest::Client, state_dir: &Path) -> 
         }
     };
 
-    match issue_certificate(
+    let issued = request_pair(
         client,
         &directory_url,
         identifier,
         &acct_key,
         &cert_key,
-        state_dir,
-        store_id,
         email.as_deref(),
     )
-    .await
-    {
+    .await;
+    if let Some(guard) = _http01_guard {
+        guard.close().await;
+    }
+    match issued {
         Ok((cert_pem, key_pem)) => {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -817,20 +894,21 @@ pub async fn renew_from_settings(client: &reqwest::Client, state_dir: &Path) -> 
             } else {
                 directory_url.as_str()
             };
-            let _ = crate::storage::update_settings(state_dir, |s| {
-                if let Some(root) = s.as_object_mut() {
-                    let slot = root.entry("https").or_insert_with(|| json!({}));
-                    if let Some(obj) = slot.as_object_mut() {
-                        obj.insert("certPem".into(), json!(cert_pem));
-                        obj.insert("keyPem".into(), json!(key_pem));
-                        obj.insert("issuer".into(), json!(issuer));
-                        obj.insert("lastError".into(), json!(""));
-                        obj.insert("active".into(), json!(true));
-                        obj.insert("renewedAt".into(), json!(now_ms));
-                    }
-                }
-                Ok::<_, ()>(())
-            });
+            if let Some((nb, na)) = super::native_https_ops::parse_cert_validity(&cert_pem) {
+                https["issuedAt"] = json!(nb);
+                https["expiresAt"] = json!(na);
+            }
+            https["certPem"] = json!(cert_pem);
+            https["keyPem"] = json!(key_pem);
+            https["issuer"] = json!(issuer);
+            https["lastError"] = json!("");
+            https["active"] = json!(true);
+            https["renewedAt"] = json!(now_ms);
+            if let Err(e) =
+                super::native_tls_server::install(state_dir, previous, &https, revision).await
+            {
+                return (502, json!({"ok":false,"error":e}));
+            }
             (
                 200,
                 json!({
@@ -843,28 +921,16 @@ pub async fn renew_from_settings(client: &reqwest::Client, state_dir: &Path) -> 
                 }),
             )
         }
-        Err(e) => {
-            let err_copy = e.clone();
-            let _ = crate::storage::update_settings(state_dir, |s| {
-                if let Some(root) = s.as_object_mut() {
-                    let slot = root.entry("https").or_insert_with(|| json!({}));
-                    if let Some(obj) = slot.as_object_mut() {
-                        obj.insert("lastError".into(), json!(err_copy));
-                    }
-                }
-                Ok::<_, ()>(())
-            });
-            (
-                200,
-                json!({
-                    "ok": false,
-                    "mode": mode,
-                    "domain": domain,
-                    "ip": ip_str,
-                    "error": e,
-                }),
-            )
-        }
+        Err(e) => (
+            200,
+            json!({
+                "ok": false,
+                "mode": mode,
+                "domain": domain,
+                "ip": ip_str,
+                "error": e,
+            }),
+        ),
     }
 }
 

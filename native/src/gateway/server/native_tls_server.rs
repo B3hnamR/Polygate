@@ -25,6 +25,15 @@ use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 
+#[cfg(test)]
+pub(super) static TEST_RUNTIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(test)]
+pub(super) fn clear_test_router() {
+    stop();
+    runtime().lock().unwrap().router = None;
+}
+
 #[derive(Default)]
 struct TlsRuntime {
     router: Option<Router>,
@@ -217,11 +226,58 @@ pub async fn start_or_reload(
     state_dir: &Path,
     settings: &Value,
 ) -> Result<SocketAddr, String> {
+    activate(router, state_dir, &settings["https"], None).await
+}
+
+pub(super) fn revision() -> u64 {
+    runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .revision
+}
+
+struct Pending<'a> {
+    expected: Option<&'a Value>,
+    revision: u64,
+}
+
+pub(super) async fn install(
+    state_dir: &Path,
+    expected: Option<&Value>,
+    candidate: &Value,
+    revision: u64,
+) -> Result<(), String> {
+    let router = {
+        let rt = runtime().lock().map_err(|_| "TLS runtime unavailable")?;
+        if rt.revision != revision {
+            return Err("HTTPS settings changed before installation.".into());
+        }
+        let Some(router) = rt.router.clone() else {
+            return super::native_acme::save_candidate(state_dir, expected, candidate);
+        };
+        router
+    };
+    activate(
+        router,
+        state_dir,
+        candidate,
+        Some(Pending { expected, revision }),
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn activate(
+    router: Router,
+    state_dir: &Path,
+    https: &Value,
+    pending: Option<Pending<'_>>,
+) -> Result<SocketAddr, String> {
     let (revision, current_tls, current_http) = {
         let rt = runtime().lock().map_err(|_| "TLS runtime unavailable")?;
         (rt.revision, rt.tls_socket.clone(), rt.http_socket.clone())
     };
-    let https = settings.get("https").unwrap_or(&Value::Null);
+
     let mode = https.get("mode").and_then(Value::as_str).unwrap_or("off");
     if mode == "off" {
         return Err("https_disabled".to_owned());
@@ -263,7 +319,7 @@ pub async fn start_or_reload(
         .to_owned();
 
     let id = store_id_for_mode(mode);
-    let (cert, key) = if super::native_acme::pair_present(state_dir, id) {
+    let (cert, key) = if pending.is_none() && super::native_acme::pair_present(state_dir, id) {
         super::native_acme::read_pem_pair(state_dir, id)
     } else {
         (
@@ -291,6 +347,12 @@ pub async fn start_or_reload(
     let mut rt = runtime().lock().map_err(|_| "TLS runtime unavailable")?;
     if rt.revision != revision {
         return Err("HTTPS configuration changed during reload.".into());
+    }
+    if let Some(change) = pending {
+        if change.revision != revision {
+            return Err("HTTPS settings changed before installation.".into());
+        }
+        super::native_acme::save_candidate(state_dir, change.expected, https)?;
     }
     rt.revision = revision.wrapping_add(1);
     if let Some(task) = rt.tls_task.take() {

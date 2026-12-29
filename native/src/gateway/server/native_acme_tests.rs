@@ -55,6 +55,7 @@ fn builds_jws_thumbprint_dns_and_ip_csr_and_journaled_pem_pair() {
 
 #[tokio::test]
 async fn issues_and_renews_certificate_against_loopback_mock_acme_ca() {
+    let _tls = super::native_tls_server::TEST_RUNTIME.lock().await;
     use axum::{
         Router,
         http::HeaderMap,
@@ -244,7 +245,7 @@ async fn issues_and_renews_certificate_against_loopback_mock_acme_ca() {
 
     validated.store(false, Ordering::SeqCst);
     let (st1, body1) = renew_from_settings(&reqwest::Client::new(), vault_dir.path()).await;
-    assert_eq!(st1, 200);
+    assert_eq!(st1, 200, "{body1}");
     assert_eq!(body1["ok"], true);
     let key_after_1 = fs::read(tls_dir(vault_dir.path()).join("acme-account.der")).unwrap();
     let saved = crate::storage::load_settings(vault_dir.path()).unwrap();

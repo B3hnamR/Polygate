@@ -678,9 +678,6 @@ pub async fn try_handle(
                 &state.backend.state_dir,
             )
             .await;
-            if code == 200 && body.get("ok").and_then(Value::as_bool) == Some(true) {
-                let _ = super::native_tls_server::reload_registered(&state.backend.state_dir).await;
-            }
             let status = StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             Some(super::direct::json_response(status, body))
         }
