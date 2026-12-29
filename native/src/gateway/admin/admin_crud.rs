@@ -237,11 +237,13 @@ pub fn upsert_provider(
             .map(str::to_owned);
         let new_url = input.get("baseUrl").and_then(Value::as_str);
         let url_changed = new_url.is_some() && !same_server(new_url, old_url.as_deref());
+        if url_changed && (input.get("apiKey").and_then(Value::as_str) == Some(MASK)
+            || (!input.contains_key("apiKey") && !is_masked_or_empty(next.get("apiKey"))))
+        {
+            return Err("Enter the API key again for the new server.");
+        }
         for (k, v) in input {
             if k == "apiKey" && v.as_str() == Some(MASK) {
-                if url_changed {
-                    return Err("reenter_secret_for_new_server");
-                }
                 continue;
             }
             next.insert(k.clone(), v.clone());
@@ -367,11 +369,13 @@ pub fn upsert_route(
         let old_url = next.get("url").and_then(Value::as_str).map(str::to_owned);
         let new_url = input.get("url").and_then(Value::as_str);
         let url_changed = new_url.is_some() && !same_server(new_url, old_url.as_deref());
+        if url_changed && (input.get("token").and_then(Value::as_str) == Some(MASK)
+            || (!input.contains_key("token") && !is_masked_or_empty(next.get("token"))))
+        {
+            return Err("Enter the access token again for the new server.");
+        }
         for (k, v) in input {
             if k == "token" && v.as_str() == Some(MASK) {
-                if url_changed {
-                    return Err("reenter_secret_for_new_server");
-                }
                 continue;
             }
             next.insert(k.clone(), v.clone());
@@ -464,18 +468,23 @@ pub fn delete_key(settings: &mut Value, id: &str) -> Result<(), &'static str> {
     }
     if let Some(mcp) = settings.get_mut("mcp").and_then(Value::as_object_mut) {
         if let Some(bks) = mcp.get_mut("builtinKeys").and_then(Value::as_array_mut) {
+            let removed = bks.iter().any(|v| v.as_str() == Some(id));
             bks.retain(|v| v.as_str() != Some(id));
-            if bks.is_empty() {
+            if removed && bks.is_empty() {
                 mcp.insert("builtin".into(), json!(false));
             }
         }
         if let Some(srvs) = mcp.get_mut("servers").and_then(Value::as_array_mut) {
             for srv in srvs {
                 if let Some(ks) = srv.get_mut("keys").and_then(Value::as_array_mut) {
+                    if !ks.iter().any(|v| v.as_str() == Some(id)) {
+                        continue;
+                    }
                     ks.retain(|v| v.as_str() != Some(id));
                     if ks.is_empty()
                         && let Some(so) = srv.as_object_mut()
                     {
+                        so.remove("keys");
                         so.insert("enabled".into(), json!(false));
                     }
                 }
@@ -633,3 +642,7 @@ mod tests {
         assert_eq!(settings["routes"][1]["id"], rid);
     }
 }
+
+#[cfg(test)]
+#[path = "credential_edit_tests.rs"]
+mod credential_edit_tests;

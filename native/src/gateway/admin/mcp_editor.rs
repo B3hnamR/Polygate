@@ -274,6 +274,7 @@ mod tests {
         let old=merge(json!({"id":"demo","url":"https://example.test/mcp","routeId":"p","headers":{"Authorization":"saved"},"enabled":false}),None,false).unwrap();
         let sse=merge(json!({"transport":"sse","url":"https://example.test/legacy","headers":{"Authorization":MASK}}),Some(&old),false).unwrap();
         assert_eq!(sse.headers, old.headers);
+        assert!(merge(json!({"headers":{"X-Api-Key":MASK}}),Some(&old),false).is_err());
         assert!(!sse.enabled);
         assert_eq!(sse.route_id, old.route_id);
         assert_eq!(

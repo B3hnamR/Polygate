@@ -162,6 +162,24 @@ impl McpHub {
         }
     }
 
+    // An empty key list grants unrestricted access. Only disable servers that
+    // lost their last explicit grant, and invalidate their in-flight refreshes.
+    pub(super) fn revoke_key(&self, key: &str) {
+        let mut hub = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let HubInner { servers, refreshes, .. } = &mut *hub;
+        for (id, current) in servers {
+            if !current.keys.iter().any(|k| k == key) {
+                continue;
+            }
+            refreshes.remove(id);
+            let entry = Arc::make_mut(current);
+            entry.keys.retain(|k| k != key);
+            if entry.keys.is_empty() {
+                entry.enabled = false;
+            }
+        }
+    }
+
     pub fn replace_servers(&self, entries: Vec<McpServerEntry>) {
         if let Ok(mut g) = self.inner.lock() {
             g.refreshes.clear();

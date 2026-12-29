@@ -485,6 +485,7 @@ pub async fn try_handle(
             match saved {
                 Ok(Ok(())) => {
                     state.keys.forget(id);
+                    state.mcp.revoke_key(id);
                     Some(ok_json(json!({ "ok": true })))
                 }
                 Ok(Err("last_key")) => Some(super::direct::json_response(
