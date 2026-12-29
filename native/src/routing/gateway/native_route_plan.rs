@@ -98,7 +98,7 @@ pub(super) fn disconnected_managed_vpn(settings: &Value, rid: &str) -> Option<&'
         .and_then(|r| r["kind"].as_str())
         .unwrap_or("");
     if rid == "warp" || kind == "warp" || url.starts_with("warp://") {
-        return super::native_warp::pick_live_port(settings).is_none().then_some("warp");
+        return (!super::native_warp::ready(settings)).then_some("warp");
     }
     if rid == "tor" || url.starts_with("tor://") {
         return (!super::native_tor::is_running()).then_some("tor");
@@ -200,7 +200,7 @@ pub(super) fn plan(
                 return false;
             }
             if spent(m)
-                || (m["kind"] == "warp" && super::native_warp::pick_live_port(settings).is_none())
+                || (m["kind"] == "warp" && !super::native_warp::ready(settings))
             {
                 return false;
             }

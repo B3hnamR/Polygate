@@ -332,27 +332,32 @@ pub fn is_running() -> bool {
         .is_some_and(|rt| !rt.tunnels.is_empty())
 }
 
-pub fn pick_live_port(settings: &Value) -> Option<u16> {
-    let rt = runtime().lock().ok()?;
-    #[cfg(test)]
-    if let Some(p) = rt.test_port {
-        return Some(p);
+impl WarpState {
+    fn select_port(&mut self, settings:&Value, advance:bool)->Option<u16>{
+        #[cfg(test)]
+        if let Some(p) = self.test_port { return Some(p); }
+        if settings.pointer("/warp/engine").and_then(Value::as_str)==Some("disabled") { return None; }
+        let mut ports: Vec<u16> = self.tunnels.keys().copied().collect();
+        if ports.is_empty() { return None; }
+        ports.sort_unstable();
+        let idx = self.rr % ports.len();
+        if advance { self.rr = self.rr.wrapping_add(1); }
+        Some(ports[idx])
     }
-    if settings.pointer("/warp/engine").and_then(Value::as_str) == Some("disabled") {
-        return None;
-    }
-    let mut ports: Vec<u16> = rt.tunnels.keys().copied().collect();
-    if ports.is_empty() {
-        return None;
-    }
-    ports.sort_unstable();
-    let idx = rt.rr;
-    drop(rt);
-    if let Ok(mut rt_mut) = runtime().lock() {
-        rt_mut.rr = rt_mut.rr.wrapping_add(1);
-    }
-    Some(ports[idx % ports.len()])
 }
+
+/// Readiness, standby and previews never consume a round-robin turn.
+pub(super) fn ready(settings:&Value)->bool{
+    runtime().lock().is_ok_and(|mut rt|rt.select_port(settings,false).is_some())
+}
+
+pub fn pick_live_port(settings: &Value) -> Option<u16> {
+    runtime().lock().ok()?.select_port(settings,true)
+}
+
+#[cfg(test)]
+#[path="port_cases.rs"]
+mod port_cases;
 
 pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));

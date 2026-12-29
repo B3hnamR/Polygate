@@ -33,8 +33,8 @@ pub fn hide_window(cmd: &mut tokio::process::Command) {
 pub fn hide_window(_cmd: &mut tokio::process::Command) {}
 
 pub fn free_port(from: u16, avoid: &HashSet<u16>) -> Result<u16, String> {
-    let end = from.saturating_add(300).min(65534);
-    for port in from..end {
+    let end = from.saturating_add(299);
+    for port in from.max(1)..=end {
         if avoid.contains(&port) {
             continue;
         }

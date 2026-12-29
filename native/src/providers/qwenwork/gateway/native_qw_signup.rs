@@ -224,7 +224,7 @@ pub fn snapshot(state: &StandaloneState, settings: &Value) -> Value {
     let mut snap = public_qwen_signup_snapshot(settings);
     let psi = ready_regions_from_status(&super::native_psiphon::status(settings));
     let sf = ready_regions_from_status(&super::native_surfshark::status(settings));
-    let warp_ready = super::native_warp::pick_live_port(settings).is_some();
+    let warp_ready = super::native_warp::ready(settings);
     let pool_count = state.proxies.ready_count(now_ms());
 
     let (workers, ag_snap) = runtime()

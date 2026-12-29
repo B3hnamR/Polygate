@@ -1,0 +1,57 @@
+use super::*;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+
+#[test]
+fn busy_port_is_skipped_without_touching_its_listener() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy = server.local_addr().unwrap().port();
+    if busy == u16::MAX {
+        assert!(free_port(busy, &HashSet::new()).is_err());
+    } else {
+        let selected = free_port(busy, &HashSet::new()).unwrap();
+        assert!(selected > busy && selected - busy < 300);
+    }
+    let mut client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+    server.accept().unwrap().0.write_all(b"theirs").unwrap();
+    let mut answer = [0; 6];
+    client.read_exact(&mut answer).unwrap();
+    assert_eq!(&answer, b"theirs");
+}
+
+#[test]
+fn warp_pool_uses_requested_port_unless_reserved_and_never_wraps() {
+    let available = free_port(40000, &HashSet::new()).unwrap();
+    assert_eq!(free_port(available, &HashSet::new()).unwrap(), available);
+    assert!(free_port(available, &HashSet::from([available])).unwrap() > available);
+    assert!(free_port(u16::MAX, &HashSet::from([u16::MAX])).is_err());
+}
+
+#[test]
+fn inspecting_warp_readiness_does_not_consume_a_pool_turn() {
+    let mut state = WarpState::default();
+    for port in [40102, 40101] {
+        state.tunnels.insert(
+            port,
+            WarpTunnel {
+                port,
+                index: 0,
+                endpoint: String::new(),
+                split: false,
+                egress: None,
+                started_at: 1,
+                child: None,
+            },
+        );
+    }
+    for expected in [40101, 40102, 40101] {
+        for _ in 0..5 {
+            assert_eq!(state.select_port(&Value::Null, false), Some(expected));
+        }
+        assert_eq!(
+            state.select_port(&json!({"warp":{"engine":"disabled"}}), true),
+            None
+        );
+        assert_eq!(state.select_port(&Value::Null, true), Some(expected));
+    }
+}
