@@ -438,6 +438,8 @@ pub(super) fn plan(
                 routes.iter().any(|r| r["id"] == "direct" && r["enabled"] == false)
             }) {
                 "Direct is switched off."
+            } else if !allow_direct && !spread_direct && route_usable("direct") {
+                "Direct fallback is disabled. Choose \"In the spread\" under Your own address on the Routing page to include Direct."
             } else if !allow_direct {
                 "Direct fallback is disabled. Check Your own address on the Routing page."
             } else {

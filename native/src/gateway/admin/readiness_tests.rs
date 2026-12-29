@@ -297,3 +297,127 @@ fn readiness_previews_never_take_a_global_or_provider_turn() {
         assert_ne!(next(true), expected);
     }
 }
+
+#[test]
+fn readiness_distinguishes_paused_missing_providers_and_unusable_keys() {
+    let mut s = config();
+    let ok = report(&s);
+    assert_eq!(ok["state"], "ready");
+    assert_eq!(ok["ready"], true);
+    assert_eq!(ok["issues"], json!([]));
+    s["enabled"] = json!(false);
+    let paused = report(&s);
+    assert_eq!(paused["ready"], false);
+    assert_eq!(paused["state"], "paused");
+    s["enabled"] = json!(true);
+    for key in [
+        json!({"enabled":false}),
+        json!({"enabled":true,"budget":10,"used":10}),
+    ] {
+        s["keys"][0] = key;
+        s["keys"][0]["id"] = json!("client");
+        s["keys"][0]["value"] = json!("synthetic");
+        let r = report(&s);
+        assert_eq!(r["state"], "attention");
+        assert_eq!(r["issues"].as_array().unwrap().len(), 1);
+        assert_eq!(r["issues"][0]["code"], "no_key");
+        assert_eq!(r["issues"][0]["page"], "Settings");
+    }
+    let mut s = config();
+    s["providers"] = json!([]);
+    let r = report(&s);
+    assert_eq!(r["issues"][0]["code"], "no_provider");
+    assert_eq!(r["issues"][0]["page"], "Providers");
+    assert_eq!(
+        evaluate(&config(), &[], 100, true, vec![])["state"],
+        "starting"
+    );
+    assert_eq!(
+        evaluate(&config(), &[], 100, false, vec![])["issues"][0]["code"],
+        "no_models"
+    );
+}
+
+#[test]
+fn readiness_explains_direct_exclusion_and_single_pinned_route_cooldown() {
+    let mut s = config();
+    s["rotate"] = json!(true);
+    s["strategy"] = json!("round_robin");
+    s["spreadDirect"] = json!(false);
+    s["allowDirect"] = json!(false);
+    let blocked = report(&s);
+    assert_eq!(blocked["state"], "attention");
+    assert_eq!(blocked["issues"][0]["code"], "no_route");
+    assert_eq!(blocked["issues"][0]["page"], "Routing");
+    assert!(
+        blocked["issues"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("\"In the spread\"")
+    );
+    s["spreadDirect"] = json!(true);
+    assert_eq!(report(&s)["state"], "ready");
+    s["rotate"] = json!(false);
+    s["routes"].as_array_mut().unwrap().push(json!({"id":"rest","name":"Resting","kind":"proxy","enabled":true,"url":"socks5://127.0.0.1:1","cooldownUntil":600100}));
+    s["providers"][0]["routes"] = json!({"ids":["rest"]});
+    let r = report(&s);
+    assert_eq!(r["issues"][0]["code"], "no_route", "{r}");
+    assert!(
+        r["issues"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("resting after errors"),
+        "{r}"
+    );
+}
+
+#[tokio::test]
+async fn dashboard_spread_switch_changes_only_on_boolean_input() {
+    let f = fixture().await;
+    for (value, status, expected) in [
+        (json!(true), 200, true),
+        (json!(false), 200, false),
+        (json!("yes"), 400, false),
+    ] {
+        let reply = f
+            .client
+            .post(format!("{}/admin/settings", f.base))
+            .bearer_auth("synthetic")
+            .json(&json!({"spreadDirect":value}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), status);
+        assert_eq!(
+            crate::storage::load_settings(&f.state_dir).unwrap()["spreadDirect"],
+            expected
+        );
+    }
+}
+
+#[test]
+fn legacy_single_strategy_cycles_three_routes_without_direct_by_default() {
+    let mut s = config();
+    s["strategy"] = json!("single");
+    s["rotate"] = json!(true);
+    for id in ["a", "b", "c"] {
+        s["routes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":id,"kind":"relay","url":"https://example.invalid","enabled":true}));
+    }
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    for id in ["a", "b", "c"].into_iter().cycle().take(9) {
+        let routes = super::native_route_plan::plan(
+            &s,
+            &s["providers"][0],
+            "openai",
+            100,
+            &cursor,
+            "p/first",
+            false,
+        )
+        .unwrap();
+        assert_eq!(routes[0], id);
+    }
+}
