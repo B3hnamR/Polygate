@@ -424,7 +424,8 @@ tested('ported','surfshark_catalog_edits_preserve_selection_until_a_valid_refres
 tested('ported','disconnected_vpn_configuration_reports_missing_prerequisites','surfshark:191')
 tested('ported','builds_merged_psiphon_surfshark_and_usque_configs','surfshark:80 surfshark:99')
 tested('ported','diagnostics_hide_both_wireguard_keys_without_profile_access','surfshark:94')
-tested('partial','group_tests_are_isolated_and_distinguish_provider_wide_refusals','psiphon:177 surfshark:142 surfshark:150')
+tested('ported',['group_tests_are_isolated_and_distinguish_provider_wide_refusals','mixed_group_probes_clear_stale_marks_and_leave_the_route_usable'],'psiphon:177 surfshark:142')
+tested('ported',['successful_kilo_group_check_clears_only_the_tested_service','mixed_group_probes_clear_stale_marks_and_leave_the_route_usable'],'surfshark:150')
 tested('covered','surfshark_live_request_tries_all_connected_locations_and_marks_spent_until_working_one_answers','surfshark:116')
 tested('partial',['manual_groups_keep_pins_skip_tried_and_separate_provider_readiness','surfshark_live_request_tries_all_connected_locations_and_marks_spent_until_working_one_answers'],'surfshark:108 surfshark:121')
 tested('ported','workspace_input_requires_one_plain_user_message_without_tools','freebuff:300')
@@ -617,6 +618,8 @@ tested('ported','independent_notice_readers_keep_interleaved_fragments_and_ignor
 tested('ported','overlapping_exit_lookups_share_a_claim_and_late_results_cannot_replace_new_instance','network-regressions:337')
 tested('ported','psiphon_status_excludes_starting_regions_and_preserves_service_readiness','psiphon:173')
 tested('covered','check_rank_prefers_opencode_check_models','check-models:5')
+tested('ported','dashboard_checks_list_then_chat_with_saved_auth_and_keep_models_unchanged','route-test:30 route-test:48 route-test:67')
+tested('partial','dashboard_checks_list_then_chat_with_saved_auth_and_keep_models_unchanged','route-test:37 route-test:43')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
