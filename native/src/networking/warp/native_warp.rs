@@ -561,6 +561,17 @@ pub fn apply_settings(state: &StandaloneState, patch: Value) -> (u16, Value) {
     let Some(obj) = patch.as_object() else {
         return (400, json!({ "error": "bad_json" }));
     };
+    if let Some(value) = obj.get("endpoint")
+        && !value.as_str().is_some_and(|v|v.is_empty() || v.parse::<std::net::Ipv4Addr>().is_ok()) {
+        return (400, json!({"error":{"message":"Enter an IPv4 address without a port."}}));
+    }
+    if let Some(value) = obj.get("split")
+        && !matches!(value.as_str(),Some("auto"|"off"|"on")) {
+        return (400, json!({"error":{"message":"Choose auto, off or on."}}));
+    }
+    if obj.get("port").is_some_and(|v| v.as_u64().is_none()) {
+        return (400,json!({"error":"Port must be between 1024 and 65535."}));
+    }
     let running = runtime()
         .lock()
         .ok()
@@ -581,13 +592,17 @@ pub fn apply_settings(state: &StandaloneState, patch: Value) -> (u16, Value) {
                 return Err("Port must be between 1024 and 65535.");
             }
             root.insert("warpProxyPort".into(), json!(p));
+            if let Some(route)=root.get_mut("routes").and_then(Value::as_array_mut)
+                .and_then(|routes|routes.iter_mut().find(|r|r["id"]=="warp")) {
+                route["url"]=json!(format!("socks5://127.0.0.1:{p}"));
+            }
         }
         let warp = root.entry("warp").or_insert_with(|| json!({}));
         let dst = warp.as_object_mut().ok_or("corrupt_settings")?;
         for (k, v) in obj {
             match k.as_str() {
                 "engine" => {
-                    let e = v.as_str().unwrap_or("embedded");
+                    let e = v.as_str().ok_or("Invalid WARP engine")?;
                     if !matches!(e, "embedded" | "disabled") {
                         return Err("Invalid WARP engine");
                     }
@@ -618,7 +633,12 @@ pub fn apply_settings(state: &StandaloneState, patch: Value) -> (u16, Value) {
                     dst.insert(k.clone(), v.clone());
                 }
                 "helperPath" => {
-                    let p = v.as_str().unwrap_or("").trim();
+                    let p = v.as_str().ok_or("Invalid helper path")?.trim();
+                    let previous=dst.get("helperPath").and_then(Value::as_str).unwrap_or("");
+                    if previous==p {continue;}
+                    if !super::client_address::may_edit_programs(){
+                        return Err("Only the desktop app or an admin token may change the WARP helper.");
+                    }
                     if !p.is_empty() && !Path::new(p).is_file() {
                         return Err("WARP helper path does not exist.");
                     }
@@ -665,6 +685,7 @@ pub fn status(settings: &Value) -> Value {
         .and_then(|c| c.get("engine"))
         .and_then(Value::as_str)
         .unwrap_or("embedded");
+    let engine = if engine == "disabled" { "disabled" } else { "embedded" };
     let helper_path = cfg
         .and_then(|c| c.get("helperPath"))
         .and_then(Value::as_str)
@@ -742,9 +763,9 @@ pub fn status(settings: &Value) -> Value {
         "rotateMinutes": cfg.and_then(|c| c.get("rotateMinutes")).and_then(Value::as_u64).unwrap_or(0),
         "platform": std::env::consts::OS,
         "canRotate": engine == "embedded" && installed,
-        "canSetHelper": false,
+        "canSetHelper": super::client_address::may_edit_programs(),
         "config": {
-            "helperPath": helper_path,
+            "helperPath": helper_path_cfg(settings).unwrap_or(""),
             "endpoint": cfg.and_then(|c| c.get("endpoint")).and_then(Value::as_str).unwrap_or(""),
             "split": cfg.and_then(|c| c.get("split")).and_then(Value::as_str).unwrap_or("auto"),
         },

@@ -296,6 +296,9 @@ mod native_vpn_common;
 mod native_vpn_tests;
 #[path = "../networking/warp/native_warp.rs"]
 mod native_warp;
+#[cfg(test)]
+#[path = "../networking/warp/settings_tests.rs"]
+mod warp_settings_tests;
 #[path = "../providers/qwenwork/gateway/native_qwenwork_stream.rs"]
 mod native_qwenwork_stream;
 #[cfg(test)]
