@@ -373,6 +373,39 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[tokio::test]
+    async fn login_redirect_never_replays_a_deepai_key() {
+        use axum::{http::Uri, response::Redirect};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let app = Router::new().fallback(move |uri: Uri, headers: HeaderMap| {
+            tx.send((uri.path().to_owned(), headers)).unwrap();
+            async { Redirect::temporary("/login") }
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        for (responses, path) in [(true, "responses"), (false, "chat/completions")] {
+            let svc = DeepAiService::new(format!("http://{addr}"), PoolConfig::default());
+            svc.pool.upsert(PoolAccount {
+                id: "fixture".into(), access_token: "synthetic".into(), refresh_token: None,
+                expires_at_ms: None, credits: None, paused: false, disabled: false,
+                exceeded: false, cooldown_until_ms: 0, last_used_ms: 0, in_flight: 0, fail_count: 0,
+            });
+            let result = svc.send_stream_via_exit(
+                &crate::gateway::compatible_exit::Exit::Direct {}, "", None, "gpt-test",
+                responses, None, &json!({"model":"gpt-test","messages":[]}),
+                &json!({"deepai":{"lane":"10"}}), Duration::from_secs(3), 1000,
+            ).await.unwrap();
+            assert!(matches!(result, Sent::Refused(401, _)));
+            let (actual, headers) = rx.try_recv().unwrap();
+            assert_eq!(actual, format!("/deepai_code/{path}"));
+            assert_eq!(headers["api-key"], "synthetic");
+            assert!(!headers.contains_key("x-pg-input"));
+            assert!(rx.try_recv().is_err());
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn forwards_proof_header_and_rotates_on_429() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

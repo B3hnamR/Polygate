@@ -166,3 +166,6 @@ async fn pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal(
     assert_eq!(restored.ready_count(201), 1);
     tasks.shutdown().await;
 }
+
+#[path = "compatible_loopback_tests.rs"]
+mod compatible_loopback_tests;
