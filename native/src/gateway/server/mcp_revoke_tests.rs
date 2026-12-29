@@ -338,3 +338,24 @@ async fn copied_key_fields_are_not_admission_and_edits_revoke_identical_keys() {
         assert_eq!(view["keys"][0][field].as_u64().unwrap_or_default(), 0);
     }
 }
+
+#[tokio::test]
+async fn mcp_batches_bound_input_and_ignore_notifications_in_order() {
+    let (_dir, state, key, _) = tests::fixture().await;
+    let ping = json!({"jsonrpc":"2.0","id":0,"method":"ping"});
+    let batch = json!([null,ping,{"jsonrpc":"2.0","method":"ping","id":null},{"id":1},
+        {"jsonrpc":"2.0","method":"tools/call","params":{"name":"fs__read"}},ping]);
+    for (body,oversize) in [(Body::from(batch.to_string()),false),(Body::from(vec![0u8;4194305]),true)] {
+        let reply = handle_mcp_post(&state,&key,&HeaderMap::new(),body).await;
+        let out: Value = serde_json::from_slice(&axum::body::to_bytes(reply.into_body(),65536).await.unwrap()).unwrap();
+        if oversize {
+            assert_eq!(out["error"]["message"],"Payload too large");
+        } else {
+            assert_eq!(out.as_array().unwrap().len(),3);
+            assert_eq!(out[0]["id"],0);
+            assert_eq!(out[1]["id"],1);
+            assert_eq!(out[1]["error"]["code"],-32600);
+            assert_eq!(out[2],out[0]);
+        }
+    }
+}

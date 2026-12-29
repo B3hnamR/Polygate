@@ -178,6 +178,12 @@ async fn dispatch_single_rpc(
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
 
+    // Notifications never execute tools or produce responses, including in batches.
+    if id.is_null() && (req.get("id").is_none() || (req["jsonrpc"] == "2.0" && !method.is_empty()))
+        && !(method == "notifications/initialized" && req["jsonrpc"] == "2.0")
+    {
+        return (None, None);
+    }
     let now = now_ms();
     let incoming_sid = headers
         .get("mcp-session-id")
