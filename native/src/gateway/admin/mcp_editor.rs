@@ -2,6 +2,9 @@ use super::mcp_hub::{McpHub, McpServerEntry};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+#[path = "../../mcp/slug.rs"]
+mod naming;
+
 const MASK: &str = "••••••••";
 
 pub(super) fn redact(view: &mut Value) {
@@ -111,7 +114,11 @@ pub(super) fn import(
     mut spec: Value,
 ) -> Result<McpServerEntry, &'static str> {
     let obj = spec.as_object_mut().ok_or("invalid_entry")?;
-    obj.insert("id".into(), json!(name));
+    let id = naming::slug(name, &hub.server_ids());
+    obj.insert("id".into(), json!(id));
+    if let Some(env) = obj.remove("environment") {
+        obj.entry("env").or_insert(env);
+    }
     obj.entry("name").or_insert(json!(name));
     if obj.get("disabled") == Some(&Value::Bool(true)) {
         obj.insert("enabled".into(), json!(false));
@@ -133,10 +140,25 @@ pub(super) fn import(
         obj.insert("command".into(), command.clone());
         obj.insert("args".into(), json!(args));
     }
+    if !obj
+        .get("url")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        && !obj
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        return Err("It has neither an address nor a command");
+    }
     if obj.get("args").is_some_and(|v| !v.is_array()) {
         return Err("Arguments must be an array");
     }
-    prepare(hub, spec)
+    merge(
+        spec,
+        None,
+        std::env::var("POLYGATE_ALLOW_LOCAL_MCP").as_deref() != Ok("0"),
+    )
 }
 
 #[cfg(test)]
@@ -201,6 +223,41 @@ mod tests {
         assert_eq!(next.command, local.command);
         assert!(!next.enabled);
     }
+    #[test]
+    fn import_names_and_environment_do_not_overwrite_saved_entries() {
+        let hub = McpHub::default();
+        for (raw, expected) in [
+            ("My Server!", "my-server"),
+            ("My Server!", "my-server-2"),
+            ("polygate", "polygate-tools"),
+            ("123", "server"),
+            ("Fixture Two", "fixture-two"),
+        ] {
+            let entry = import(
+                &hub,
+                raw,
+                json!({"url":"https://example.test/mcp","enabled":false}),
+            )
+            .unwrap();
+            assert_eq!(entry.id, expected);
+            assert!(!entry.enabled);
+            hub.upsert_server(entry);
+        }
+        let ctx = import(
+            &hub,
+            "ctx",
+            json!({"type":"local","command":["bunx","ctx"],"environment":{"K":"v"}}),
+        )
+        .unwrap();
+        assert_eq!(ctx.env["K"], "v");
+        assert_eq!(ctx.args, ["ctx"]);
+        assert_eq!(ctx.command.as_deref(), Some("bunx"));
+        assert_eq!(
+            import(&hub, "broken", json!({})).unwrap_err(),
+            "It has neither an address nor a command"
+        );
+    }
+
     #[test]
     fn import_honors_disabled_transport_and_literal_arguments() {
         let hub = McpHub::default();

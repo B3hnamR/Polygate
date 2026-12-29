@@ -170,8 +170,8 @@ pub async fn try_handle(
                             for (name, spec) in entries {
                                 match super::mcp_editor::import(&state.mcp, name, spec.clone()) {
                                     Ok(entry) => {
+                                        added.push(entry.id.clone());
                                         state.mcp.upsert_server(entry);
-                                        added.push(name.clone());
                                     }
                                     Err(reason) => skipped.push(json!({"name":name,"reason":reason})),
                                 }

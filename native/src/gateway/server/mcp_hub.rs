@@ -197,6 +197,10 @@ impl McpHub {
         out
     }
 
+    pub(super) fn server_ids(&self) -> std::collections::HashSet<String> {
+        self.inner.lock().map(|g| g.servers.keys().cloned().collect()).unwrap_or_default()
+    }
+
     pub fn server_url(&self, server_id: &str) -> Option<String> {
         self.inner.lock().ok()?.servers.get(server_id)?.url.clone()
     }
