@@ -81,6 +81,7 @@ async fn compatible(
         .map_err(|_| "Upstream stopped responding".to_owned())?
         .map_err(|e| e.without_url().to_string())?;
     let status = response.status().as_u16();
+    super::native_retry::response_headers(response.headers());
     if let Exit::Relay { url, .. } = &target.exit {
         // Inspect short platform error pages before treating them as provider
         // refusals. Header evidence and marked provider replies take precedence.

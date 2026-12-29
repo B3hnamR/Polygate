@@ -15,6 +15,15 @@ pub(super) fn sent(request: &reqwest::Request, body: &serde_json::Value) {
     let _ = DISPATCHED.try_with(|v| v.set(Some(super::request_shape::outbound(request, body))));
 }
 
+pub(super) fn response_headers(headers:&reqwest::header::HeaderMap){
+    let _=DISPATCHED.try_with(|v|{
+        if let Some(mut info)=v.take(){
+            info["responseHeaders"]=super::request_shape::response_headers(headers);
+            v.set(Some(info));
+        }
+    });
+}
+
 pub async fn observe<F: std::future::Future>(future: F) -> (F::Output, (u16, u64)) {
     WAIT.scope(Cell::default(), async {
         let out = future.await;
