@@ -87,7 +87,10 @@ fn routing_parity() {
         request: super::exact::Lookup,
         expected: Option<usize>,
     }
-    let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/parity/exact.json"));
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/parity/exact.json"
+    ));
     let lookups: Vec<ExactCase> = serde_json::from_slice(bytes).unwrap();
     assert_eq!(lookups.len(), 10);
     for case in lookups {
@@ -98,7 +101,10 @@ fn routing_parity() {
             case.request.id
         );
     }
-    let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/parity/routing.json"));
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/parity/routing.json"
+    ));
     let cases: Vec<Case> = serde_json::from_slice(bytes).unwrap();
     assert_eq!(cases.len(), 16);
     for case in cases {
@@ -109,4 +115,75 @@ fn routing_parity() {
             case.request.id
         );
     }
+}
+
+#[test]
+fn routing_smoke_selects_retries_resolves_and_reconciles() {
+    use serde_json::json;
+    let mut r = sample();
+    r.fallback = false;
+    r.needs = Needs {
+        tokens: 128,
+        tools: true,
+        images: false,
+    };
+    r.rows.truncate(4);
+    for (row, latency) in r.rows.iter_mut().zip([50., 20., 25., 10.]) {
+        row.priority = 1.;
+        row.score = 60.;
+        row.latency = latency;
+        row.context = 1024;
+    }
+    r.rows[0].score = 72.;
+    r.rows[0].tools = Some(false);
+    r.rows[1].routed = false;
+    r.rows[3].reasoning = true;
+    let auto = r.select();
+    assert_eq!(auto.picks, [3]);
+    assert_eq!(auto.reports[0].selected, [3]);
+    assert_eq!(auto.reports[0].skipped, [0]);
+    assert_eq!(
+        serde_json::to_value(auto.retry).unwrap()["server_errors"],
+        false
+    );
+    r.chain = true;
+    r.steps = vec![
+        Step::Named(2),
+        Step::Auto(Mode::Fast),
+        Step::Auto(Mode::Smart),
+    ];
+    let chain = r.select();
+    assert_eq!(chain.picks, [2, 3]);
+    let retry = serde_json::to_value(chain.retry).unwrap();
+    let statuses = retry["statuses"].as_array().unwrap();
+    assert!(statuses.contains(&json!(403)));
+    assert!(!statuses.contains(&json!(400)));
+    let lookup = |rows| {
+        serde_json::from_value::<exact::Lookup>(json!({"id":1,"rows":rows}))
+            .unwrap()
+            .resolve()
+    };
+    let mut row = json!({"canonical":false,"upstream":true,"display":false,"alias":false,
+       "cooling":false,"priority":1,"score":60,"latency":50});
+    let mut other = row.clone();
+    other["canonical"] = json!(true);
+    other["cooling"] = json!(true);
+    assert_eq!(lookup(json!([row, other])), Some(1));
+    row["upstream"] = json!(false);
+    assert_eq!(lookup(json!([row])), None);
+    let refresh:reconcile::Refresh=serde_json::from_value(json!({
+        "id":1,"kind":"openai","selected":false,"authoritative":true,"now":700000000,
+        "rows":[{"seen":true,"absent":true,"available":false,"checked":0},
+        {"seen":false,"absent":false,"available":true,"checked":700000000},
+        {"seen":false,"absent":false,"available":true,"checked":0}],
+        "features":[{"code":true,"thinker":false,"light":false,"large":true,"context":0,
+        "knownContext":0,"priorContext":0,"output":8192,"knownOutput":0,"priorOutput":0,"learned":0,
+        "reasoning":false,"knownReasoning":false,"priorReasoning":false,"tools":false,"images":true}]
+    })).unwrap();
+    assert_eq!(
+        serde_json::to_value(refresh.plan()).unwrap(),
+        json!({
+        "actions":["retry","keep","missing"],"capabilities":[{"output":8192,"context":0,
+        "reasoning":false,"tools":false,"images":true,"priority":100,"score":75}]})
+    );
 }
