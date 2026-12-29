@@ -214,3 +214,9 @@ async fn live_log_cursor_drains_bursts_without_skipping_unread_rows() {
     }
     assert_eq!(page(&f, &format!("after={after}")).await["total"], 0);
 }
+
+#[test]
+fn webhook_errors_are_private_even_without_optional_provider_secrets() {
+    let text = "failed at https://hooks.example/secret-webhook";
+    assert_eq!(crate::gateway::native_diagnostics::redact(text), "failed at [redacted]");
+}

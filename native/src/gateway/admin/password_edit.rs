@@ -115,7 +115,9 @@ mod tests {
                 .is_none()
         );
         reset();
-        fail();
+        for _ in 0..4 {
+            fail();
+        }
         let epoch = attempt("fixture-token", "new fixture password").unwrap();
         let saved = crate::storage::load_settings(root).unwrap();
         assert_eq!(dashboard_auth::admin_epoch(&saved), epoch);
@@ -129,6 +131,7 @@ mod tests {
             "fixture-token",
             "fixture-token"
         ));
+        fail();
         assert_eq!(wait(), 0);
     }
 }
