@@ -467,3 +467,6 @@ mod stream_debit_tests;
 
 #[path = "dashboard_contract_tests.rs"]
 mod dashboard_contract_tests;
+
+#[path = "key_smoke_tests.rs"]
+mod key_smoke_tests;
