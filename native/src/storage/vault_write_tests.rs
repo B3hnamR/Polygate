@@ -130,3 +130,36 @@ async fn workspace_upgrade_archives_once_and_restore_cannot_reactivate_the_inter
     save(root, old).unwrap();
     assert_eq!(load(root).unwrap().unwrap(), active);
 }
+
+#[test]
+fn vault_writer_preserves_index_across_key_and_revision_failures_then_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("模型 profile");
+    fs::create_dir(&root).unwrap();
+    ensure_key(&root).unwrap();
+    let original = settings(1);
+    save(&root, original.clone()).unwrap();
+    let mut changed = original.clone();
+    changed["providers"].as_array_mut().unwrap().reverse();
+    changed["enabled"] = json!(false);
+    save(&root, changed.clone()).unwrap();
+    assert_eq!(load(&root).unwrap().unwrap(), changed);
+    let index = root.join("settings.vault");
+    let committed = fs::read(&index).unwrap();
+    let key = root.join("vault.key");
+    let master = fs::read(&key).unwrap();
+    let mut wrong = master.clone();
+    wrong[0] ^= 1;
+    fs::write(&key, wrong).unwrap();
+    assert!(save(&root, original.clone()).is_err());
+    assert_eq!(fs::read(&index).unwrap(), committed);
+    fs::write(key, master).unwrap();
+    let revision = files(&root, "zai").remove(0);
+    let intact = fs::read(&revision).unwrap();
+    fs::write(&revision, b"broken").unwrap();
+    assert!(save(&root, original.clone()).is_err());
+    assert_eq!(fs::read(index).unwrap(), committed);
+    fs::write(revision, intact).unwrap();
+    save(&root, original.clone()).unwrap();
+    assert_eq!(load(&root).unwrap().unwrap(), original);
+}
