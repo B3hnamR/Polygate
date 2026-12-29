@@ -175,7 +175,6 @@ tested('ported','vault_preserves_grant_scope_when_catalog_ids_disappear_or_colli
 tested('ported','whole_list_edits_keep_prior_decisions_and_fail_closed_for_legacy_slashes','model-grant-metadata:59 model-grant-metadata:71 model-grant-metadata:146')
 tested('ported','grant_edits_are_atomic_and_client_metadata_is_ignored','model-grant-metadata:96 model-grant-metadata:108 model-grant-metadata:118 model-grant-metadata:127')
 tested('ported','matches_legacy_node_password_vector','native-kdf-crypto:17')
-tested('partial','legacy_node_envelope_opens_and_rejects_wrong_password','native-kdf-crypto:29')
 tested('ported','seals_opens_strips_admin_and_ephemeral_routes','backup:18')
 tested('ported','backup_replaces_routes_preserves_current_password_and_restores_admission_limits','backup:35 backup:101')
 tested('ported','performance_weights_tokens_by_time_and_omits_empty_minutes','metrics-route:83')
@@ -467,6 +466,13 @@ tested('ported','gateway_repairs_split_arguments_and_preserves_valid_argument_by
 tested('ported','missing_choices_or_embedded_errors_cannot_be_completed_by_done','toolargs-gateway:67 review-integration:57')
 tested('partial','missing_choices_or_embedded_errors_cannot_be_completed_by_done','toolargs-gateway:75')
 tested('ported','lone_cr_framing_survives_both_gateway_delivery_modes','review-integration:70')
+tested('ported','direct_consent_cooldown_and_provider_restrictions_are_independent','network-eligibility:7 network-eligibility:16 network-eligibility:26')
+tested('ported',['upgrade_legacy_database_once','schema_upgrade_keeps_larger_hours_and_backfills_missing_model_key_and_account_totals'],'metrics-route:40 native-schema:10')
+tested('ported',['exact_cutoff_excludes_future_detail_and_groups_by_route','dashboard_counts_exit_and_key_traffic_and_excludes_future_detail'],'metrics-route:15 metrics-route:77')
+tested('ported',['failure_summary_excludes_cancellations_and_counts_provider_links','dashboard_counts_exit_and_key_traffic_and_excludes_future_detail'],'metrics-route:24')
+tested('ported',['previous_and_current_windows_keep_only_recoverable_pruned_traffic','dashboard_hydration_recovers_pruned_hours_without_double_counting'],'metrics-route:62')
+tested('ported',['legacy_node_envelope_opens_and_rejects_wrong_password','emit_synthetic_backup_for_node_interop'],'native-kdf-crypto:29')
+tested('ported','retired_projection_headers_never_authorize_or_change_public_protocols','protocol-projection:51 protocol-projection:58 protocol-projection:77 protocol-projection:87 protocol-projection:106 protocol-projection:139')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
@@ -487,8 +493,16 @@ function verifierOnly(c) {
   }
   return !body
 }
+const retiredAdapters=new Map([
+  ...[9,15,37,51].map(n=>['native-input:'+n,'Private normalization RPC removed. In-process normalization has no URL, reply or JS close listener.']),
+  ['network-eligibility:33','Numeric FFI eligibility reply decoder removed with TS adapter.'],
+  ['provider-catalog-bridge:27','Injected DLL output buffers and region validation in the removed JS catalog client.'],
+  ['zai-native-messages:19','Malformed injected TS bridge reply. The DLL caller was removed.'],
+  ['zai-native-request:24','Injected oversized or selector-bearing DLL reply to the retired JS wrapper.']
+])
 const casesTable = cases.map(c=>{
   let verdict=decisions.get(c.id)
+  if(retiredAdapters.has(c.id)) verdict=['obsolete',retiredAdapters.get(c.id)]
   if(c.id==='model-grant-metadata:162') verdict=['obsolete','Removed __captureKeyTestState JS test harness. Rust fixtures allocate isolated KeyGate instances.']
   if (c.params==='kilo' && /^catalog-reconciliation:(22|32|37)$/.test(c.id))
     verdict=[c.id.endsWith(':22')?'partial':'ported',kiloTest]
