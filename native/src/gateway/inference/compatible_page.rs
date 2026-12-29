@@ -78,3 +78,20 @@ pub(in crate::gateway) async fn picker(reply: reqwest::Response) -> Result<Vec<S
     ids.dedup();
     Ok(ids)
 }
+
+#[tokio::test]
+async fn compatible_pages_distinguish_next_and_previous_links_without_following_them() {
+    for (link, complete) in [
+        (r#"</other>; rel="next""#, false),
+        ("</last>; rel=last, </2>; rel=next", false),
+        (r#"</1>; rel="prev""#, true),
+    ] {
+        let reply = axum::http::Response::builder()
+            .header("link", link)
+            .body(r#"{"models":["m"]}"#)
+            .unwrap();
+        let page = read(reply.into()).await.unwrap();
+        assert_eq!(page.complete, complete);
+        assert_eq!(page.rows, vec![Value::from("m")]);
+    }
+}
