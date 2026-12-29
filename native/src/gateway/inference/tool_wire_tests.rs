@@ -105,6 +105,9 @@ async fn missing_choices_or_embedded_errors_cannot_be_completed_by_done() {
         }
         let (status, reply) = f.send(CHAT, body).await;
         assert_eq!(status, if stream { 200 } else { 502 }, "{reply}");
+        if case == "error" {
+            assert_eq!(f.models.get("oa/text").unwrap().last_status, 502);
+        }
         if stream {
             assert!(
                 reply.contains("partial B") && reply.contains("\"error\""),
