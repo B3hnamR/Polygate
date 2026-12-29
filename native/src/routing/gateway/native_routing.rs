@@ -53,28 +53,64 @@ fn rank_auto(usable: &[ModelRecord], mode: &str, needs: Needs) -> Vec<ModelRecor
     list
 }
 
-pub fn resolve_alias<'a>(requested:&'a str,settings:&Value,all:&'a [ModelRecord])->&'a str{
-    if all.iter().any(|m|m.id==requested||m.upstream_id==requested){return requested;}
-    let Some((id,key))=requested.split_once(['/',':']) else{return requested;};
-    if !settings["providers"].as_array().into_iter().flatten().any(|p|p["enabled"]==true&&p["kind"]=="qwenwork"&&p["id"].as_str().is_some_and(|s|s.eq_ignore_ascii_case(id))){return requested;}
-    let lower=key.to_ascii_lowercase();
-    let alias=match lower.as_str(){
-    "flash"|"standard"=>"qwen3.8-flash","pro"=>"glm-5.3","flagship"=>"gpt-6.1-sol",
-    "deepseek-v4.1-flash"=>"deepseek-flash","qwen-3.8-flash"=>"qwen3.8-flash",
-    "qwen-3.8-max"=>"qwen3.8-max","qwen-4-max"=>"qwen4-max","minimax-m3.1"=>"minimax-m3.1-flash","kimi-k3.1"=>"kimi-k3.1-pro",_=>key};
-    let eligible=all.iter().filter(|m|m.provider_id.eq_ignore_ascii_case(id));
-    eligible.clone().find(|m|m.upstream_id.eq_ignore_ascii_case(key)||m.name.eq_ignore_ascii_case(key))
-      .or_else(||eligible.into_iter().find(|m|m.upstream_id==alias)).map_or(requested,|m|m.id.as_str())
+pub fn resolve_alias<'a>(requested: &'a str, settings: &Value, all: &'a [ModelRecord]) -> &'a str {
+    if matches!(requested, "" | "auto" | "auto:fast" | "auto:smart")
+        || all.iter().any(|m| m.id == requested)
+        || settings["chains"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|c| c["name"] == requested)
+    {
+        return requested;
+    }
+    if let Some(row) = all
+        .iter()
+        .filter(|m| m.upstream_id == requested)
+        .min_by_key(|m| m.priority)
+    {
+        return &row.id;
+    }
+    let Some((id, key)) = requested.split_once(['/', ':']) else {
+        return requested;
+    };
+    if !settings["providers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|p| {
+            p["enabled"] == true
+                && p["kind"] == "qwenwork"
+                && p["id"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(id))
+        })
+    {
+        return requested;
+    }
+    let lower = key.to_ascii_lowercase();
+    let alias = match lower.as_str() {
+        "flash" | "standard" => "qwen3.8-flash",
+        "pro" => "glm-5.3",
+        "flagship" => "gpt-6.1-sol",
+        "deepseek-v4.1-flash" => "deepseek-flash",
+        "qwen-3.8-flash" => "qwen3.8-flash",
+        "qwen-3.8-max" => "qwen3.8-max",
+        "qwen-4-max" => "qwen4-max",
+        "minimax-m3.1" => "minimax-m3.1-flash",
+        "kimi-k3.1" => "kimi-k3.1-pro",
+        _ => key,
+    };
+    let eligible = all
+        .iter()
+        .filter(|m| m.provider_id.eq_ignore_ascii_case(id));
+    eligible
+        .clone()
+        .find(|m| m.upstream_id.eq_ignore_ascii_case(key) || m.name.eq_ignore_ascii_case(key))
+        .or_else(|| eligible.into_iter().find(|m| m.upstream_id == alias))
+        .map_or(requested, |m| m.id.as_str())
 }
 
 /// Expands a requested model string (explicit model, enabled chain, or `"auto"`)
 /// into ordered candidate models, applying needs-based filtering and strategy.
-pub fn expand_candidates(settings:&Value, usable:&[ModelRecord], requested:Option<&str>, needs:Needs, strategy:Strategy, selector:&RouteSelector, now_ms:f64)->(Vec<ModelRecord>,bool){
-    let (mut picks,chain)=dispatch_candidates(settings,usable,requested,needs,strategy,selector,now_ms);
-    if !chain && matches!(requested.unwrap_or("").trim(),""|"auto"|"auto:smart"|"auto:fast"){picks.truncate(3);}
-    (picks,chain)
-}
-
 pub fn dispatch_candidates(
     settings: &Value,
     usable: &[ModelRecord],
@@ -114,7 +150,7 @@ pub fn dispatch_candidates(
             let step=resolve_alias(step,settings,usable);
             if let Some(m) = usable
                 .iter()
-                .find(|m| m.id == step || m.upstream_id == step)
+                .find(|m| m.id == step)
                 && seen.insert(m.id.clone())
             {
                 picks.push(m.clone());
@@ -132,7 +168,7 @@ pub fn dispatch_candidates(
         return (picks,false);
     }
 
-    let (picks, _) = selector.select_candidates(usable, strategy, Some(req), now_ms);
+    let picks = usable.iter().filter(|m|m.id==req).cloned().collect();
     (picks, false)
 }
 
@@ -765,7 +801,7 @@ mod tests {
             images: false,
             tokens: 0,
         };
-        let (picks, is_chain) = expand_candidates(
+        let (picks, is_chain) = dispatch_candidates(
             &settings,
             &usable,
             Some("coding"),

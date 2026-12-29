@@ -160,6 +160,9 @@ async fn automatic_capability_filters_relax_only_when_nothing_matches() {
         row.tools = false;
         f.models.upsert(row);
     }
+    let p = preview(&f, "auto", true).await;
+    assert_eq!(p["steps"][0]["model"], "oa/a");
+    assert!(p["summary"].as_str().unwrap().contains("oa/a"));
     let before = f.call_count();
     ask(&f, "auto", true, json!("hi"), "oa/a", "").await;
     assert_eq!(f.call_count(), before + 1);
@@ -185,4 +188,214 @@ async fn disabled_provider_returns_model_not_found_before_dispatch() {
         "model_not_found"
     );
     assert_eq!(f.call_count(), 0);
+}
+
+async fn check_preview(f: &Fixture, body: Value, token: &str, status: u16) -> Value {
+    let resp = f
+        .client
+        .post(format!("{}/admin/route-preview", f.base))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), status);
+    assert_eq!(f.call_count(), 0);
+    if status == 200 {
+        resp.json().await.unwrap()
+    } else {
+        Value::Null
+    }
+}
+
+#[tokio::test]
+async fn previews_normalize_client_requests_and_require_admin_access() {
+    let f = setup().await;
+    for (protocol, body) in [
+        ("completions", json!({"prompt":"hello"})),
+        (
+            "chat",
+            json!({"messages":[{"role":"user","content":"hello"}]}),
+        ),
+        ("responses", json!({"input":"hello"})),
+        (
+            "anthropic",
+            json!({"messages":[{"role":"user","content":"hello"}],"max_tokens":12}),
+        ),
+    ] {
+        let p = check_preview(
+            &f,
+            json!({"model":"oa/b","protocol":protocol,"request":body}),
+            "synthetic",
+            200,
+        )
+        .await;
+        assert_eq!(p["needs"]["tokens"], 2, "{p}");
+        assert_eq!(p["sent"], false);
+    }
+    check_preview(
+        &f,
+        json!({"protocol":"completions","request":{"model":"auto","prompt":""}}),
+        "synthetic",
+        400,
+    )
+    .await;
+    check_preview(&f, json!({"keyId":"unknown"}), "synthetic", 404).await;
+    check_preview(&f, json!({"model":"auto"}), "wrong", 401).await;
+    let p = preview(&f, "no/such", false).await;
+    assert_eq!(p["steps"][0]["status"], "skip");
+    assert!(
+        p["steps"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("does not know")
+    );
+    let p = check_preview(
+        &f,
+        json!({"model":"auto","images":true,"tokens":400000}),
+        "synthetic",
+        200,
+    )
+    .await;
+    assert_eq!(p["needs"]["tokens"], 400000);
+    assert_eq!(p["steps"][0]["model"], "oa/c");
+    assert!(p["steps"].as_array().unwrap().iter().any(|v| {
+        v["reason"]
+            .as_str()
+            .is_some_and(|s| s.contains("400,000 tokens"))
+    }));
+}
+
+#[tokio::test]
+async fn previews_resolve_priority_before_grants_and_keep_chain_positions() {
+    let f = setup().await;
+    let mut model = f.models.get("oa/b").unwrap();
+    model.priority = 0;
+    f.models.upsert(model);
+    crate::storage::update_settings(&f.state_dir,|s|{
+        s["keys"][0]["models"]=json!(["oa/a"]);
+        s["keys"][0]["enabled"]=json!(false);
+        s["chains"]=json!([{"name":"mine","enabled":true,"models":["oa/a","oa/a","oa/b"]},{"name":"off","enabled":false,"models":["oa/a"]}]);
+        Ok::<_,()>(())
+    }).unwrap().unwrap();
+    assert_eq!(
+        preview(&f, "text", false).await["steps"][0]["model"],
+        "oa/b"
+    );
+    assert_eq!(
+        preview(&f, "oa/a", false).await["steps"][0]["model"],
+        "oa/a"
+    );
+    let denied = check_preview(&f, json!({"model":"text","keyId":"k"}), "synthetic", 200).await;
+    assert_eq!(denied["steps"][0]["status"], "skip", "{denied}");
+    assert!(denied["notes"].to_string().contains("switched off"));
+    let p = preview(&f, "mine", false).await;
+    assert!(p["key"].is_null());
+    let statuses = |p: &Value| {
+        p["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["status"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(statuses(&p), ["try", "skip", "backup"]);
+    let p = check_preview(&f, json!({"model":"mine","keyId":"k"}), "synthetic", 200).await;
+    assert_eq!(statuses(&p), ["try", "skip", "skip"]);
+    let off = preview(&f, "off", false).await;
+    assert_eq!(statuses(&off), ["skip"]);
+    assert!(off["summary"].as_str().unwrap().contains("No model"));
+}
+
+#[tokio::test]
+async fn previews_match_scoped_qwenwork_aliases_without_exposing_the_prompt() {
+    let f = setup().await;
+    f.models.upsert(ModelRecord {
+        id: "qwenwork/id".into(),
+        provider_id: "qwenwork".into(),
+        upstream_id: "qwen3.8-flash".into(),
+        name: "Display name".into(),
+        state: ModelState::Available,
+        ..Default::default()
+    });
+    for alias in [
+        "QWENWORK:Flash",
+        "qwenwork/display NAME",
+        "qwenwork:QWEN3.8-FLASH",
+    ] {
+        let p = check_preview(
+            &f,
+            json!({"model":alias,"protocol":"completions","request":{"prompt":"secret-prompt"}}),
+            "synthetic",
+            200,
+        )
+        .await;
+        assert_eq!(p["steps"][0]["model"], "qwenwork/id");
+        assert!(!p.to_string().contains("secret-prompt"));
+    }
+}
+
+#[tokio::test]
+async fn preview_and_dispatch_reach_a_fourth_model_after_unavailable_routes() {
+    let f = setup().await;
+    crate::storage::update_settings(&f.state_dir, |s| {
+        let mut good = s["providers"][0].clone();
+        good["id"] = json!("ok");
+        s["providers"].as_array_mut().unwrap().push(good);
+        s["providers"][0]["routes"] = json!({"ids":["missing"]});
+        s["providers"][0]["routeId"] = json!("missing");
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    f.models.upsert(ModelRecord {
+        id: "ok/text".into(),
+        provider_id: "ok".into(),
+        upstream_id: "text".into(),
+        state: ModelState::Available,
+        priority: 4,
+        ..Default::default()
+    });
+    let p = preview(&f, "auto", false).await;
+    assert_eq!(p["steps"][3]["status"], "try", "{p}");
+    assert_eq!(p["steps"][3]["model"], "ok/text");
+    ask(&f, "auto", false, json!("hi"), "ok/text", "oa/a,oa/b,oa/c").await;
+}
+
+#[tokio::test]
+async fn preview_uses_composed_tools_and_the_selected_client_key() {
+    let f = setup().await;
+    crate::storage::update_settings(&f.state_dir, |s| {
+        s["keys"][0]["models"] = json!(["oa/c"]);
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    let messages = json!([{"role":"user","content":"x".repeat(8000)}]);
+    let params = json!({"type":"object","properties":{}});
+    for (protocol, tool) in [
+        (
+            "chat",
+            json!({"type":"function","function":{"name":"x","parameters":params}}),
+        ),
+        (
+            "anthropic",
+            json!({"name":"x","description":"x","input_schema":params}),
+        ),
+    ] {
+        let p=check_preview(&f,json!({"model":"auto","keyId":"k","protocol":protocol,"request":{"messages":messages,"tools":[tool],"max_tokens":5}}),"synthetic",200).await;
+        assert_eq!(p["needs"]["tools"], true);
+        assert!(p["needs"]["tokens"].as_u64().unwrap() > 1900);
+        assert!(p["summary"].to_string().contains("oa/c"));
+        assert!(
+            p["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["model"] == "oa/a"
+                    && v["status"] == "skip"
+                    && v["reason"] == "this client key does not allow that model")
+        );
+    }
+    check_preview(&f, json!({"request":{"nothing":true}}), "synthetic", 400).await;
 }

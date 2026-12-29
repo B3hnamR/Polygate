@@ -413,7 +413,7 @@ pub(super) async fn handle(
     let (candidates, _) = super::native_routing::dispatch_candidates(
         &settings,
         &usable,
-        chat["model"].as_str(),
+        Some(asked_for),
         needs,
         strategy,
         &state.selector,

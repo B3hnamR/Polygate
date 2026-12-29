@@ -237,24 +237,46 @@ pub fn events_export_response(state: &StandaloneState, query: &str) -> Response 
 }
 
 pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response {
-    use super::native_routing::{Needs, expand_candidates};
+    use super::native_routing::{Needs, dispatch_candidates};
     use super::route_selector::Strategy;
 
     let asked = req_val
         .get("model")
+        .or_else(|| req_val.pointer("/request/model"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("auto")
         .to_owned();
-    let needs_tools = req_val.get("tools").and_then(Value::as_bool).unwrap_or(false);
-    let needs_images = req_val.get("images").and_then(Value::as_bool).unwrap_or(false);
+    let from_request = if let Some(body) = req_val.get("request").filter(|b| !b.is_null()) {
+        let protocol = req_val["protocol"].as_str().unwrap_or("chat");
+        let mut body = body.clone();
+        if !body.is_object() {
+            return bad_req("A request object is required");
+        }
+        body["model"] = json!(asked);
+        match crate::protocol::input::normalize(protocol, body) {
+            Ok(chat) => Some(super::native_routing::needs_of(&chat)),
+            Err(crate::protocol::input::Issue::Invalid(msg)) => return bad_req(&msg),
+            Err(_) => return bad_req("Unsupported request protocol"),
+        }
+    } else {
+        None
+    };
+    let needs_tools = req_val
+        .get("tools")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let needs_images = req_val
+        .get("images")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let needs_tokens = req_val.get("tokens").and_then(Value::as_u64).unwrap_or(0);
-    let needs = Needs {
+    let needs = from_request.unwrap_or(Needs {
         tools: needs_tools,
         images: needs_images,
         tokens: needs_tokens,
-    };
+    });
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let mut notes: Vec<String> = Vec::new();
     let key_id = req_val
@@ -268,7 +290,10 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
         let Some(kval) = settings
             .get("keys")
             .and_then(Value::as_array)
-            .and_then(|arr| arr.iter().find(|k| k.get("id").and_then(Value::as_str) == Some(kid)))
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|k| k.get("id").and_then(Value::as_str) == Some(kid))
+            })
         else {
             return super::direct::json_response(
                 StatusCode::NOT_FOUND,
@@ -283,7 +308,7 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
                 .unwrap_or(kid)
         );
         if kval.get("enabled").and_then(Value::as_bool) == Some(false) {
-            notes.push("This client key is disabled.".to_owned());
+            notes.push("This client key is switched off.".to_owned());
         }
         selected_key = Some(parsed);
     }
@@ -314,6 +339,8 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
     }
     let refs: Vec<&str> = enabled.iter().map(String::as_str).collect();
     let now = now_ms() as f64;
+    let all = state.models.all();
+    let canonical = super::native_routing::resolve_alias(&asked, &settings, &all);
     let all_usable = state.models.usable_for_providers(&refs, now);
     let mut skipped: Vec<Value> = Vec::new();
     let mut usable = Vec::new();
@@ -321,21 +348,24 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
         if let Some(k) = &selected_key
             && !k.may_use(&m.id, &m.upstream_id)
         {
-            skipped.push(json!({ "id": m.id, "reason": "not allowed by this API key" }));
+            skipped
+                .push(json!({ "id": m.id, "reason": "this client key does not allow that model" }));
             continue;
         }
         usable.push(m);
     }
-    let (order, is_chain) = expand_candidates(
+    let (order, is_chain) = dispatch_candidates(
         &settings,
         &usable,
-        Some(&asked),
+        Some(canonical),
         needs,
         strategy,
         &state.selector.preview(),
         now,
     );
-    for (id, reason) in super::native_routing::capability_skips(&settings, &asked, &usable, &order, needs) {
+    for (id, reason) in
+        super::native_routing::capability_skips(&settings, &asked, &usable, &order, needs)
+    {
         let reason = super::native_routing::preview_reason(reason, needs);
         skipped.push(json!({"id":id,"reason":reason}));
     }
@@ -346,46 +376,152 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
     } else {
         "model"
     };
-    let mut first_model=None;
+    let mut first_model = None;
+    let mut attempts = 0;
     let mut steps: Vec<Value> = order
         .iter()
-        .take(12)
         .map(|c| {
             let provider = provider_names
                 .get(&c.provider_id)
                 .map(String::as_str)
                 .unwrap_or(&c.provider_id);
-            let cfg=settings["providers"].as_array().into_iter().flatten()
-                .find(|p|p["id"]==c.provider_id).unwrap_or(&Value::Null);
-            let plan=super::native_route_plan::plan(&settings,cfg,
-                cfg["kind"].as_str().unwrap_or(&c.provider_id),now as u64,
-                &super::native_route_plan::SPREAD_CURSOR,&c.id,true);
+            let cfg = settings["providers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["id"] == c.provider_id)
+                .unwrap_or(&Value::Null);
+            let plan = super::native_route_plan::plan(
+                &settings,
+                cfg,
+                cfg["kind"].as_str().unwrap_or(&c.provider_id),
+                now as u64,
+                &super::native_route_plan::SPREAD_CURSOR,
+                &c.id,
+                true,
+            );
             match plan {
-                Err(reason)=>json!({"model":c.id,"provider":provider,"status":"skip","reason":reason}),
-                Ok(ids)=>{
-                    let id=&ids[0];
-                    let name=settings["routes"].as_array().into_iter().flatten()
-                        .find(|r|r["id"]==id.as_str()).and_then(|r|r["name"].as_str()).unwrap_or(id);
-                    let status=if first_model.is_none(){first_model=Some(c);"try"}else{"backup"};
+                Err(reason) => {
+                    json!({"model":c.id,"provider":provider,"status":"skip","reason":reason})
+                }
+                Ok(ids) => {
+                    let id = &ids[0];
+                    let name = settings["routes"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|r| r["id"] == id.as_str())
+                        .and_then(|r| r["name"].as_str())
+                        .unwrap_or(id);
+                    let status = if first_model.is_none() {
+                        first_model = Some(c);
+                        "try"
+                    } else {
+                        "backup"
+                    };
                     json!({"model":c.id,"provider":provider,"status":status,"via":name,
                         "reason":"Eligible under current strategy"})
                 }
             }
         })
+        .take_while(|step| {
+            if kind == "auto" && attempts == 3 {
+                return false;
+            }
+            if step["status"] != "skip" {
+                attempts += 1;
+            }
+            true
+        })
+        .take(12)
         .collect();
+    if kind == "model" {
+        skipped.retain(|s| s["id"] == canonical);
+        if steps.is_empty() && skipped.is_empty() {
+            let reason = if settings["chains"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|c| c["name"] == asked && c["enabled"] == false)
+            {
+                "This chain is switched off"
+            } else if all.iter().any(|m| m.id == canonical) {
+                "This model or its provider is unavailable"
+            } else {
+                "PolyGate does not know this model"
+            };
+            skipped.push(json!({"id":canonical,"reason":reason}));
+        }
+    }
+    if kind == "chain" {
+        let members = settings["chains"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|c| c["name"] == asked)
+            .and_then(|c| c["models"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        let mut explicit = Vec::new();
+        let mut has_auto = false;
+        for member in members {
+            if matches!(member, "auto" | "auto:fast" | "auto:smart") {
+                has_auto = true;
+                continue;
+            }
+            explicit.push(super::native_routing::resolve_alias(
+                member, &settings, &all,
+            ));
+        }
+        if !has_auto {
+            let mut seen = std::collections::HashSet::new();
+            steps = explicit
+                .iter()
+                .take(12)
+                .map(|&id| {
+                    let reason = if !seen.insert(id) {
+                        "Duplicate model in this chain"
+                    } else if let Some(step) = steps.iter().find(|s| s["model"] == id) {
+                        return step.clone();
+                    } else if let Some(skip) = skipped.iter().find(|s| s["id"] == id) {
+                        skip["reason"].as_str().unwrap_or_default()
+                    } else {
+                        "Model unavailable or resting after errors"
+                    };
+                    json!({"model":id,"provider":"-","status":"skip","reason":reason})
+                })
+                .collect();
+            skipped = steps
+                .iter()
+                .filter(|s| s["status"] == "skip")
+                .map(|s| json!({"id":s["model"],"reason":s["reason"]}))
+                .collect();
+        }
+    }
     for s in skipped.iter().take(5) {
         let sid = s.get("id").and_then(Value::as_str).unwrap_or("");
         let reason = s.get("reason").and_then(Value::as_str).unwrap_or("");
-        steps.push(json!({
-            "model": sid,
-            "provider": "-",
-            "status": "skip",
-            "reason": reason,
-        }));
+        if !steps
+            .iter()
+            .any(|v| v["model"] == sid && v["status"] == "skip")
+        {
+            steps.push(json!({
+                "model": sid,
+                "provider": "-",
+                "status": "skip",
+                "reason": reason,
+            }));
+        }
         notes.push(format!("Skipped {sid}: {reason}"));
     }
     let summary = if let Some(first) = first_model {
-        format!("Would try {} ({}) first.", first.id, first.provider_id)
+        let via = steps
+            .iter()
+            .find(|s| s["status"] == "try")
+            .and_then(|s| s["via"].as_str())
+            .unwrap_or(&first.provider_id);
+        format!("Would try {} first, through {via}.", first.id)
     } else {
         "No model can take this request right now.".to_owned()
     };
@@ -393,7 +529,7 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
         "request": asked,
         "kind": kind,
         "key": key_name,
-        "needs": { "tools": needs_tools, "images": needs_images, "tokens": needs_tokens },
+        "needs": { "tools": needs.tools, "images": needs.images, "tokens": needs.tokens },
         "steps": steps,
         "notes": notes,
         "summary": summary,
