@@ -3,11 +3,19 @@
 use axum::extract::{ConnectInfo, Request};
 use std::net::{IpAddr, SocketAddr};
 
-tokio::task_local! { static ADDRESS: String; }
+struct ClientContext {
+    address: String,
+    manager: bool,
+}
+tokio::task_local! { static CLIENT: ClientContext; }
+
+pub(super) fn may_edit_programs() -> bool {
+    cfg!(feature = "desktop") || CLIENT.try_with(|c| c.manager).unwrap_or(false)
+}
 
 pub(super) fn current() -> String {
-    ADDRESS
-        .try_with(Clone::clone)
+    CLIENT
+        .try_with(|client| client.address.clone())
         .unwrap_or_else(|_| "127.0.0.1".into())
 }
 
@@ -51,8 +59,16 @@ pub(super) fn address(request: &Request) -> String {
     resolve(request, count).to_string()
 }
 
-pub(super) async fn scope<F: std::future::Future>(ip: String, f: F) -> F::Output {
-    ADDRESS.scope(ip, f).await
+pub(super) async fn scope<F: std::future::Future>(ip: String, manager: bool, f: F) -> F::Output {
+    CLIENT
+        .scope(
+            ClientContext {
+                address: ip,
+                manager,
+            },
+            f,
+        )
+        .await
 }
 
 #[cfg(test)]

@@ -373,7 +373,7 @@ impl McpHub {
             }
         }
         let mcp = settings.get("mcp");
-        let can_add_local = std::env::var("POLYGATE_ALLOW_LOCAL_MCP")
+        let can_add_local = super::client_address::may_edit_programs() && std::env::var("POLYGATE_ALLOW_LOCAL_MCP")
             .ok()
             .is_none_or(|v| v != "0");
         if let Some(obj) = snap.as_object_mut() {

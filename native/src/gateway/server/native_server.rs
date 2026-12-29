@@ -105,7 +105,8 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
     // Keep the large route future out of both the Axum handler and task-local
     // guard frames. Debug builds otherwise exhaust a worker stack during probes.
     let ip = super::client_address::address(&req);
-    let task = super::client_address::scope(ip, Box::pin(dispatch_inner(state, req, target)));
+    let manager = is_bearer_manager(&state, req.headers());
+    let task = super::client_address::scope(ip, manager, Box::pin(dispatch_inner(state, req, target)));
     let mut resp = if writing { crate::storage::guard_admin(task).await } else { task.await };
     resp.headers_mut()
         .entry(header::X_CONTENT_TYPE_OPTIONS)

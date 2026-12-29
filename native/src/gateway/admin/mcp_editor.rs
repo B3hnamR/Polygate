@@ -79,7 +79,8 @@ pub(super) fn prepare(hub: &McpHub, patch: Value) -> Result<McpServerEntry, &'st
     merge(
         patch,
         saved.as_ref(),
-        std::env::var("POLYGATE_ALLOW_LOCAL_MCP").as_deref() != Ok("0"),
+        super::client_address::may_edit_programs()
+            && std::env::var("POLYGATE_ALLOW_LOCAL_MCP").as_deref() != Ok("0"),
     )
 }
 
@@ -171,7 +172,22 @@ fn merge(
 pub(super) fn import(
     hub: &McpHub,
     name: &str,
+    spec: Value,
+) -> Result<McpServerEntry, &'static str> {
+    import_with_access(
+        hub,
+        name,
+        spec,
+        super::client_address::may_edit_programs()
+            && std::env::var("POLYGATE_ALLOW_LOCAL_MCP").as_deref() != Ok("0"),
+    )
+}
+
+fn import_with_access(
+    hub: &McpHub,
+    name: &str,
     mut spec: Value,
+    local: bool,
 ) -> Result<McpServerEntry, &'static str> {
     let obj = spec.as_object_mut().ok_or("invalid_entry")?;
     let id = naming::slug(name, &hub.server_ids());
@@ -214,16 +230,15 @@ pub(super) fn import(
     if obj.get("args").is_some_and(|v| !v.is_array()) {
         return Err("Arguments must be an array");
     }
-    merge(
-        spec,
-        None,
-        std::env::var("POLYGATE_ALLOW_LOCAL_MCP").as_deref() != Ok("0"),
-    )
+    merge(spec, None, local)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn import(hub: &McpHub, name: &str, spec: Value) -> Result<McpServerEntry, &'static str> {
+        import_with_access(hub, name, spec, true)
+    }
     #[test]
     fn masked_mcp_query_restores_only_same_origin_credentials() {
         let old = merge(

@@ -324,7 +324,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
     assert_eq!(
         client
             .post(format!("{base}/admin/mcp/servers"))
-            .header("cookie", &cookie_pair)
+            .bearer_auth("adm-tok")
             .json(&json!({ "id": "fs", "name": "Files", "enabled": true, "command": "mcp-fs" }))
             .send()
             .await
