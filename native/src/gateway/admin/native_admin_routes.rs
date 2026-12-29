@@ -605,7 +605,7 @@ pub async fn try_handle(
             }
             let entry = match super::mcp_editor::prepare(&state.mcp, val) {
                 Ok(v) => v,
-                Err(e) => return Some(bad_req(e)),
+                Err(e) => return Some(bad_req(&e)),
             };
             let server_id = entry.id.clone();
             state.mcp.upsert_server(entry);

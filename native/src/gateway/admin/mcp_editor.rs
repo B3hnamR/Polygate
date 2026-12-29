@@ -61,20 +61,26 @@ pub(super) fn redact(view: &mut Value) {
 fn restore(
     fields: &mut BTreeMap<String, String>,
     saved: Option<&BTreeMap<String, String>>,
-) -> Result<(), &'static str> {
+) -> Result<(), String> {
     for (name, value) in fields {
         if value == MASK {
             *value = saved
                 .and_then(|m| m.get(name))
                 .filter(|s| s.as_str() != MASK)
-                .ok_or("Masked field has no saved value")?
+                .ok_or_else(|| {
+                    if name.len() <= 128 && axum::http::HeaderName::try_from(name.as_str()).is_ok() {
+                        format!("Enter the value of {name:?} again.")
+                    } else {
+                        "Enter the masked value again.".to_owned()
+                    }
+                })?
                 .clone();
         }
     }
     Ok(())
 }
 
-pub(super) fn prepare(hub: &McpHub, patch: Value) -> Result<McpServerEntry, &'static str> {
+pub(super) fn prepare(hub: &McpHub, patch: Value) -> Result<McpServerEntry, String> {
     let saved = patch["id"].as_str().and_then(|id| hub.server_entry(id));
     merge(
         patch,
@@ -88,7 +94,7 @@ fn merge(
     patch: Value,
     saved: Option<&McpServerEntry>,
     local: bool,
-) -> Result<McpServerEntry, &'static str> {
+) -> Result<McpServerEntry, String> {
     let mut doc = saved.map(|s| json!(s)).unwrap_or_else(|| json!({"id":""}));
     doc.as_object_mut()
         .unwrap()
@@ -103,11 +109,11 @@ fn merge(
     if let Some(old) = saved
         && program != old.url.as_deref().is_none_or(|v| v.trim().is_empty())
     {
-        return Err("Create a new server to switch between local and remote");
+        return Err("Create a new server to switch between local and remote".into());
     }
     if program {
         if !url.is_empty() || command.is_empty() || entry.args.len() > 100 {
-            return Err("Invalid local program");
+            return Err("Invalid local program".into());
         }
         restore(&mut entry.env, saved.map(|s| &s.env))?;
         if !local
@@ -118,15 +124,15 @@ fn merge(
                     || s.env != entry.env
             })
         {
-            return Err("Local MCP program editing is disabled");
+            return Err("Local MCP program editing is disabled".into());
         }
     } else {
         if !matches!(entry.transport.as_str(), "http" | "sse") || !command.is_empty() {
-            return Err("Choose how to connect");
+            return Err("Choose how to connect".into());
         }
         let dest = url::Url::parse(url).map_err(|_| "Invalid MCP address")?;
         if !matches!(dest.scheme(), "http" | "https") || !dest.has_host() {
-            return Err("Invalid MCP address");
+            return Err("Invalid MCP address".into());
         }
         let same = saved
             .and_then(|s| s.url.as_deref())
@@ -136,7 +142,7 @@ fn merge(
             && saved.is_some_and(|s| !s.headers.is_empty())
             && (patch.get("headers").is_none() || entry.headers.values().any(|v| v == MASK))
         {
-            return Err("Enter its header values again for the new address");
+            return Err("Enter its header values again for the new address".into());
         }
         restore(
             &mut entry.headers,
@@ -173,7 +179,7 @@ pub(super) fn import(
     hub: &McpHub,
     name: &str,
     spec: Value,
-) -> Result<McpServerEntry, &'static str> {
+) -> Result<McpServerEntry, String> {
     import_with_access(
         hub,
         name,
@@ -188,7 +194,7 @@ fn import_with_access(
     name: &str,
     mut spec: Value,
     local: bool,
-) -> Result<McpServerEntry, &'static str> {
+) -> Result<McpServerEntry, String> {
     let obj = spec.as_object_mut().ok_or("invalid_entry")?;
     let id = naming::slug(name, &hub.server_ids());
     obj.insert("id".into(), json!(id));
@@ -225,10 +231,10 @@ fn import_with_access(
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty())
     {
-        return Err("It has neither an address nor a command");
+        return Err("It has neither an address nor a command".into());
     }
     if obj.get("args").is_some_and(|v| !v.is_array()) {
-        return Err("Arguments must be an array");
+        return Err("Arguments must be an array".into());
     }
     merge(spec, None, local)
 }
@@ -236,7 +242,7 @@ fn import_with_access(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn import(hub: &McpHub, name: &str, spec: Value) -> Result<McpServerEntry, &'static str> {
+    fn import(hub: &McpHub, name: &str, spec: Value) -> Result<McpServerEntry, String> {
         import_with_access(hub, name, spec, true)
     }
     #[test]
@@ -274,7 +280,10 @@ mod tests {
         let old=merge(json!({"id":"demo","url":"https://example.test/mcp","routeId":"p","headers":{"Authorization":"saved"},"enabled":false}),None,false).unwrap();
         let sse=merge(json!({"transport":"sse","url":"https://example.test/legacy","headers":{"Authorization":MASK}}),Some(&old),false).unwrap();
         assert_eq!(sse.headers, old.headers);
-        assert!(merge(json!({"headers":{"X-Api-Key":MASK}}),Some(&old),false).is_err());
+        assert_eq!(
+            merge(json!({"headers":{"X-Api-Key":MASK}}),Some(&old),false).unwrap_err(),
+            r#"Enter the value of "X-Api-Key" again."#
+        );
         assert!(!sse.enabled);
         assert_eq!(sse.route_id, old.route_id);
         assert_eq!(

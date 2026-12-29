@@ -206,7 +206,7 @@ pub async fn try_handle(
             };
             let entry = match super::mcp_editor::prepare(&state.mcp, val) {
                 Ok(v) => v,
-                Err(e) => return Some(bad_req(e)),
+                Err(e) => return Some(bad_req(&e)),
             };
             let client = match super::mcp_exit::client(state, entry.url.as_deref(), entry.route_id.as_deref()) {
                 Ok(client) => client,
