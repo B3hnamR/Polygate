@@ -187,8 +187,8 @@ tested('ported','resumed_choice_invalidates_provisional_token_totals','attempt-u
 // Direct Rust calls cannot inject a malformed JS return array. Validate the output permutation.
 tested('ported',['qwen_schedule_is_a_permutation_of_ready_accounts','honors_credit_weight_and_concurrent_load','adapter_contracts'],'provider-schedule:5')
 tested('ported','access_checks_expiry_budget_identity_and_dashboard_authority','mcp-access-policy:5')
-tested('partial','exact_consent_and_key_grants_intersect','mcp-access-policy:17')
-tested('partial','program_preserves_literal_arguments_and_working_directory','mcp-program:4 mcp-program:16')
+tested('covered','exact_consent_and_key_grants_intersect','mcp-access-policy:17')
+tested('ported',['configuration_cannot_consume_the_first_message','command_inherits_only_public_environment','program_preserves_literal_arguments_and_working_directory'],'mcp-program:4 mcp-program:16')
 tested('ported','retirement_is_idempotent_and_preserves_external_clients','retired-workspace:5')
 tested('partial','model_loopback','model-writer:19 model-writer:39')
 tested('partial','catalog_preferences_and_cooldowns_survive_concurrent_provider_refresh','catalog-reconciliation:22')
@@ -203,7 +203,7 @@ for(const line of [61,67,160,173,180]) {
   const reason = line < 100 ? 'Synchronous EventEmitter notification inside Sink.write' : 'Bun.serve adapter callbacks and response flags'
   decisions.set('stream-backpressure:'+line,['obsolete',reason+' removed. Axum polls Body on demand and cancels on drop. See pressure_tests.rs.'])
 }
-tested('partial','disabled_direct_and_server_pins_never_fall_through','mcp-native-route:5')
+tested('covered',['disabled_direct_and_server_pins_never_fall_through','adapter_contracts'],'mcp-native-route:5')
 tested('ported',['relay_redirect_messages_strip_sensitive_components','relay_redirect_is_not_followed_and_only_reports_public_destination'],'relay-redirect:13')
 tested('ported','relay_redirect_messages_strip_sensitive_components','relay-redirect:24 relay-redirect:30')
 tested('ported',['deployment_codes_require_edge_evidence','platform_pages_respect_runtime_evidence_and_expiry'],'relay-platform-off:22 relay-platform-off:34')
@@ -307,6 +307,8 @@ const retiredCallbacks = {
   'deepai-request-bridge:13':'substituted model, storage or stream flag from converter',
   'freebuff-catalog-cache:31':'substituted handle or opening time from catalog callback',
   'freebuff-native:21':'empty resolver or array instead of list envelope',
+  'mcp-native-protocol:15':'injected DLL replies for session IDs and initialization',
+  'mcp-native-events:24':'injected invalid event callback and JS ReadableStream lock',
   'mcp-dispatch:16':'forged server index or tool from resolver callback',
   'mcp-native-batch:15':'forged method or notification promotion from planner',
   'mcp-native-names:25':'duplicate, malformed or truncated callback name list',
@@ -361,6 +363,27 @@ tested('ported',['dashboard_login_and_key_windows_expire_independently','actual_
 // Axum constructs static response headers. There is no JS setHeader callback to throw.
 // Check estimate settlement on broken dispatch and drop the queued handler before admission.
 tested('ported',['broken_connection_charges_one_estimate_and_releases_capacity','cancelling_queued_inference_does_not_consume_the_active_hold'],'token-reservation:204')
+tested('ported','dashboard_mount_redirects_and_isolates_assets','dashboard-path:34 dashboard-path:39 dashboard-path:59 dashboard-path:63')
+tested('ported','dashboard_mount_preserves_admin_sessions_and_api_guards','dashboard-path:43 dashboard-path:52')
+tested('ported','mount_accepts_only_safe_segments','dashboard-path:68')
+tested('ported',['bridge_http_and_connect_via_mock_socks5','authenticated_socks_preserves_remote_domain_and_returns_bad_gateway_on_refusal'],'core:716 core:731')
+tested('ported','mcp_http_authentication_precedes_parsing_and_notification_sessions','mcp:47 mcp:140 mcp:162')
+tested('ported','builtin_reports_and_hub_switches_follow_saved_configuration','mcp:58 mcp:134')
+tested('ported','mcp_batches_bound_input_and_ignore_notifications_in_order','mcp-native-batch:22')
+tested('ported','edits_keep_remote_credentials_on_same_origin_only','mcp-connection:32')
+tested('ported','local_reply_keeps_split_unicode','mcp-connection:81')
+tested('ported','program_edits_preserve_only_known_masks_and_respect_local_permission','mcp-editor:22')
+tested('ported','import_honors_disabled_transport_and_literal_arguments','mcp-editor:12')
+tested('ported',['trims_prefixes_and_reserves_the_builtin_namespace','adapter_contracts'],'mcp-editor:6')
+tested('ported','assigned_suffix_cannot_shadow_another_mcp_tool','mcp-native-names:15')
+tested('ported','split_events_stop_on_matching_unicode_answer_and_drop_source','mcp-native-events:9 mcp-stream:37')
+tested('ported',['settings_replacement_supersedes_backoff_and_pending_work','adapter_contracts'],'mcp-lifecycle:7 mcp-lifecycle:18')
+tested('covered','ranking_respects_enablement_priority_and_stable_ties','mcp-builtin-policy:5')
+tested('ported','mcp_route_projection_preserves_the_requested_destination','mcp-builtin-policy:12')
+tested('partial','refresh_publishes_only_latest_enabled_server_revision','mcp-refresh:5 mcp-connection:54 mcp-connection:63 mcp-connection:87')
+tested('partial',['forwards_mcp_sessions_without_the_parent_secret','handshake_and_call_both_use_the_pinned_proxy'],'mcp-transport:6')
+tested('partial',['import_names_and_environment_do_not_overwrite_saved_entries','import_honors_disabled_transport_and_literal_arguments'],'mcp:126')
+tested('partial',['command_inherits_only_public_environment','program_edits_preserve_only_known_masks_and_respect_local_permission'],'mcp:105')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
