@@ -131,6 +131,7 @@ async fn deploys_all_four_platforms_and_removes_over_loopback() {
         poll_ms: 5,
         verify_ms: 0,
         verify_attempts: 1,
+        verification_fixture: None,
         worker_streak: 1,
     };
     // Deployment replies contain public-looking hostnames. Keep all verification

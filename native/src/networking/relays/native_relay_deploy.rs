@@ -22,6 +22,8 @@ pub struct Endpoints {
     pub poll_ms: u64,
     pub verify_ms: u64,
     pub verify_attempts: usize,
+    #[cfg(test)]
+    pub verification_fixture: Option<String>,
     pub worker_streak: usize,
 }
 
@@ -35,6 +37,8 @@ impl Default for Endpoints {
             poll_ms: 2_000,
             verify_ms: 2_500,
             verify_attempts: 8,
+            #[cfg(test)]
+            verification_fixture: None,
             worker_streak: 4,
         }
     }
@@ -395,11 +399,14 @@ fn verified_relay_headers(headers: &axum::http::HeaderMap) -> bool {
 #[test]
 fn deployment_protection_is_not_a_healthy_relay() {
     let mut headers = axum::http::HeaderMap::new();
-    headers.insert("content-type","text/html".parse().unwrap());
+    headers.insert("content-type", "text/html".parse().unwrap());
     assert!(!verified_relay_headers(&headers));
-    headers.insert("content-type","application/json; charset=utf-8".parse().unwrap());
+    headers.insert(
+        "content-type",
+        "application/json; charset=utf-8".parse().unwrap(),
+    );
     assert!(!verified_relay_headers(&headers));
-    headers.insert("x-relay-runtime","bun 1.4".parse().unwrap());
+    headers.insert("x-relay-runtime", "bun 1.4".parse().unwrap());
     assert!(verified_relay_headers(&headers));
 }
 
@@ -411,6 +418,8 @@ async fn verify(
     url: &str,
     token: &str,
 ) -> (bool, u16) {
+    #[cfg(test)]
+    let url = ep.verification_fixture.as_deref().unwrap_or(url);
     let worker = matches!(platform, "cloudflare" | "deno");
     let mut status = 0u16;
     let mut streak = 0usize;
@@ -460,6 +469,48 @@ async fn verify(
     (false, status)
 }
 
+// A dropped request cancels verification. Only undo a Worker whose creation
+// the platform has already acknowledged. Never remove an existing update.
+struct PendingWorker<'a> {
+    armed: bool,
+    client: &'a reqwest::Client,
+    exit: &'a Exit,
+    endpoints: &'a Endpoints,
+    token: &'a str,
+    name: &'a str,
+    account: &'a str,
+}
+impl Drop for PendingWorker<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let client = self.client.clone();
+        let exit = self.exit.clone();
+        let endpoints = self.endpoints.clone();
+        let token = self.token.to_owned();
+        let name = self.name.to_owned();
+        let account = self.account.to_owned();
+        runtime.spawn(async move {
+            let _ = remove_from_platform(
+                &client,
+                exit,
+                &endpoints,
+                "cloudflare",
+                &token,
+                &name,
+                None,
+                Some(&account),
+                None,
+            )
+            .await;
+        });
+    }
+}
+
 pub async fn deploy_relay(
     client: &reqwest::Client,
     exit: Exit,
@@ -503,7 +554,20 @@ pub async fn deploy_relay(
                 .await?
         }
     };
-    let (reachable, status) = verify(client, exit, ep, &input.platform, &url, &access).await;
+    let (reachable, status) = {
+        let mut pending = PendingWorker {
+            armed: input.platform == "cloudflare" && input.update.is_none() && account.is_some(),
+            client,
+            exit: &exit,
+            endpoints: ep,
+            token: &input.token,
+            name: &name,
+            account: account.as_deref().unwrap_or_default(),
+        };
+        let outcome = verify(client, exit.clone(), ep, &input.platform, &url, &access).await;
+        pending.armed = false;
+        outcome
+    };
     let only = matches!(input.platform.as_str(), "cloudflare" | "deno").then(|| "kilo".to_owned());
     let detail = if reachable {
         if input.platform == "deno" {

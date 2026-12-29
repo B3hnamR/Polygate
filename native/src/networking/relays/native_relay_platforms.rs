@@ -433,7 +433,9 @@ pub(super) async fn deploy_cloudflare(
         ])),
     )
     .await?;
-    if !(200..300).contains(&up_st) {
+    if !(200..300).contains(&up_st)
+        || up_data.as_ref().and_then(|d| d["success"].as_bool()) != Some(true)
+    {
         return Err((
             502,
             format!(

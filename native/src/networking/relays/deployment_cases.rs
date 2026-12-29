@@ -30,20 +30,34 @@ impl Mock {
                 let replies = replies.clone();
                 async move {
                     if method == Method::CONNECT {
-                        return (StatusCode::BAD_GATEWAY, axum::Json(Value::Null));
+                        return (
+                            StatusCode::BAD_GATEWAY,
+                            [("x-relay-runtime", "fixture")],
+                            axum::Json(Value::Null),
+                        );
                     }
-                    let mut log = seen.lock().unwrap();
-                    let (status, reply) = replies
-                        .get(log.len())
-                        .cloned()
-                        .unwrap_or((500, Value::Null));
-                    log.push(Call {
-                        method,
-                        uri,
-                        headers,
-                        body,
-                    });
-                    (StatusCode::from_u16(status).unwrap(), axum::Json(reply))
+                    let (status, reply) = {
+                        let mut log = seen.lock().unwrap();
+                        let (status, reply) = replies
+                            .get(log.len())
+                            .cloned()
+                            .unwrap_or((500, Value::Null));
+                        log.push(Call {
+                            method,
+                            uri,
+                            headers,
+                            body,
+                        });
+                        (status, reply)
+                    };
+                    if status == 0 {
+                        std::future::pending::<()>().await;
+                    }
+                    (
+                        StatusCode::from_u16(status).unwrap(),
+                        [("x-relay-runtime", "fixture")],
+                        axum::Json(reply),
+                    )
                 }
             },
         );
@@ -63,6 +77,7 @@ impl Mock {
             poll_ms: 1,
             verify_ms: 0,
             verify_attempts: 1,
+            verification_fixture: None,
             worker_streak: 1,
         };
         Self { client, ep, calls }
@@ -406,5 +421,168 @@ async fn vercel_plan_team_scope_pagination_and_limits() {
         assert_eq!(log.len(), 2);
         assert_eq!(log[0].headers["authorization"], format!("Bearer {TOKEN}"));
         assert!(log[1].uri.query().unwrap().contains("teamId=team_1"));
+    }
+}
+
+fn worker_replies() -> Vec<(u16, Value)> {
+    vec![
+        (404, json!({})),
+        (200, json!({"result":{"subdomain":"acme"}})),
+        (200, json!({"success":true})),
+        (200, json!({"success":true})),
+    ]
+}
+impl Mock {
+    async fn verifying(replies: Vec<(u16, Value)>) -> Self {
+        let mut m = Self::new(replies).await;
+        m.ep.verification_fixture = Some(format!("{}/ping", m.ep.vercel));
+        m.ep.worker_streak = 4;
+        m
+    }
+    async fn wait_for(&self, n: usize) {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while self.calls.lock().unwrap().len() < n {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+}
+#[tokio::test]
+async fn worker_secret_binding_and_consecutive_status_checks() {
+    let mut replies = worker_replies();
+    for st in [200, 503, 200, 200, 200, 200] {
+        replies.push((st, json!({})));
+    }
+    let m = Mock::verifying(replies).await;
+    let res = m.deploy(input("cloudflare")).await.unwrap();
+    assert!(res.reachable && !res.buffered);
+    assert_eq!(res.only.as_deref(), Some("kilo"));
+    assert_eq!(res.runtime, "cloudflare-worker");
+    assert_eq!(res.url, "https://my-relay.acme.workers.dev");
+    let log = m.take();
+    assert_eq!(log.len(), 10);
+    assert!(log.iter().all(|c| !c.uri.to_string().contains(TOKEN)));
+    assert_eq!(log[2].method, Method::PUT);
+    assert_eq!(
+        log[2].uri.path(),
+        format!(
+            "/client/v4/accounts/{}/workers/scripts/my-relay",
+            "a".repeat(32)
+        )
+    );
+    assert_eq!(log[2].headers["authorization"], format!("Bearer {TOKEN}"));
+    let form = std::str::from_utf8(&log[2].body).unwrap();
+    let meta: Value = serde_json::from_str(
+        form.lines()
+            .find(|line| line.starts_with('{') && line.contains("main_module"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(meta["main_module"], "worker.js");
+    assert_eq!(
+        meta["bindings"],
+        json!([{"type":"secret_text","name":"RELAY_TOKEN","text":res.access_token}])
+    );
+    assert!(form.contains("DEFAULT_HOSTS = '*'"));
+    assert_eq!(form.matches(&res.access_token).count(), 1);
+    assert!(log[3].uri.path().ends_with("/my-relay/subdomain"));
+    assert_eq!(log[3].method, Method::POST);
+    for ping in &log[4..] {
+        assert_eq!(ping.headers["x-relay-key"], res.access_token);
+        assert_eq!(ping.headers["x-relay-control"], "ping");
+    }
+}
+#[tokio::test]
+async fn deno_publish_poll_verify_and_delete() {
+    let mut replies = vec![
+        (404, json!({})),
+        (200, json!({"id":"app_123"})),
+        (200, json!({"id":"rev_1","status":"queued"})),
+        (200, json!({"status":"succeeded"})),
+    ];
+    replies.extend(vec![(200, json!({})); 5]);
+    let m = Mock::verifying(replies).await;
+    let res = m
+        .deploy(DeployInput {
+            account_id: Some("my-org.deno.net".into()),
+            ..input("deno")
+        })
+        .await
+        .unwrap();
+    assert!(res.reachable);
+    assert_eq!(res.url, "https://my-relay.my-org.deno.net");
+    assert_eq!(res.only.as_deref(), Some("kilo"));
+    assert_eq!(res.account.as_deref(), Some("my-org"));
+    assert_eq!(res.site_id.as_deref(), Some("app_123"));
+    assert_eq!(res.runtime, "deno-deploy");
+    remove_from_platform(
+        &m.client,
+        Exit::Direct {},
+        &m.ep,
+        "deno",
+        TOKEN,
+        &res.name,
+        res.site_id.as_deref(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let log = m.take();
+    assert_eq!(log[2].uri.path(), "/v2/apps/app_123/deploy");
+    let body = log[2].json();
+    let code = body["assets"]["main.ts"]["content"].as_str().unwrap();
+    assert!(code.contains(&res.access_token) && code.contains("x-relay-runtime"));
+    assert_eq!(log[3].uri.path(), "/v2/revisions/rev_1");
+    assert_eq!(log[8].method, Method::DELETE);
+    assert_eq!(log[8].uri.path(), "/v2/apps/app_123");
+}
+
+#[tokio::test]
+async fn cancellation_during_worker_ping_or_delay_cleans_up_once() {
+    for status in [0, 503] {
+        let mut replies = worker_replies();
+        replies.extend([(status, json!({})), (200, json!({}))]);
+        let mut m = Mock::verifying(replies).await;
+        m.ep.verify_ms = 30000;
+        let m = Arc::new(m);
+        let task = tokio::spawn({
+            let m = m.clone();
+            async move { m.deploy(input("cloudflare")).await }
+        });
+        m.wait_for(5).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        m.wait_for(6).await;
+        let log = m.take();
+        assert_eq!(log.len(), 6);
+        assert_eq!(log[4].uri.path(), "/ping");
+        assert_eq!(log[5].method, Method::DELETE);
+        assert_eq!(log[5].uri, log[2].uri);
+    }
+}
+#[tokio::test]
+async fn interrupted_upload_never_deletes_unconfirmed_resources() {
+    for platform in ["vercel", "cloudflare"] {
+        let mut replies = worker_replies();
+        replies.truncate(if platform == "vercel" { 1 } else { 2 });
+        replies.push((0, json!({})));
+        let n = replies.len();
+        let m = Arc::new(Mock::verifying(replies).await);
+        let task = tokio::spawn({
+            let m = m.clone();
+            async move { m.deploy(input(platform)).await }
+        });
+        m.wait_for(n).await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        let log = m.take();
+        assert_eq!(log.len(), n);
+        assert!(matches!(log[n - 1].method, Method::PUT | Method::POST));
+        assert!(log.iter().all(|c| c.method != Method::DELETE));
     }
 }
