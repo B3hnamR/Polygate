@@ -24,7 +24,7 @@ const child = require('node:child_process').spawn(process.execPath,
   {stdio:['ignore','inherit','inherit']});
 require('node:readline').createInterface({input:process.stdin}).once('line', line =>
   console.log(JSON.stringify({msg:JSON.parse(line),args:process.argv.slice(2),
-    test:process.env.EXAMPLE,cwd:process.cwd(),
+    pid:child.pid,test:process.env.EXAMPLE,cwd:process.cwd(),
     private:Object.keys(process.env).some(k=>/^polygate_/i.test(k))})));
 "#;
     std::fs::write(dir.path().join("echo.cjs"), script).unwrap();
@@ -42,7 +42,7 @@ require('node:readline').createInterface({input:process.stdin}).once('line', lin
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
-    timeout(Duration::from_secs(10), async {
+    let pid = timeout(Duration::from_secs(10), async {
         input
             .write_all(format!("{config}\n{message}\n").as_bytes())
             .await
@@ -64,6 +64,10 @@ require('node:readline').createInterface({input:process.stdin}).once('line', lin
             std::fs::canonicalize(value["cwd"].as_str().unwrap()).unwrap(),
             dir.path().canonicalize().unwrap()
         );
+        value["pid"]
+            .as_u64()
+            .filter(|&p| p > 1)
+            .expect("missing descendant PID")
     })
     .await
     .expect("fixture handshake timed out");
@@ -74,4 +78,22 @@ require('node:readline').createInterface({input:process.stdin}).once('line', lin
     })
     .await
     .expect("supervisor or descendant still holds the pipe");
+    // A closed pipe alone cannot prove a detached descendant exited.
+    let probe = r#"
+const deadline = Date.now()+2000;
+function check(){
+    try { process.kill(Number(process.argv[1]),0); }
+    catch(e){ if(e.code==='ESRCH') return; throw e; }
+    if(Date.now()>=deadline) process.exit(1);
+    setTimeout(check,50);
+}
+check();"#;
+    let status = Command::new("node")
+        .args(["-e", probe])
+        .arg(pid.to_string())
+        .kill_on_drop(true)
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success(), "descendant remains alive");
 }
