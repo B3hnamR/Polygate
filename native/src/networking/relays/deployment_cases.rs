@@ -280,3 +280,131 @@ async fn deno_failed_revision_removes_only_newly_created_app() {
         }
     }
 }
+
+#[test]
+fn stored_zip_matches_independent_crc_and_directory_offsets() {
+    let files = [("a.js", "exports.x = 1;\n"), ("dir/b.txt", "héllo")];
+    let z = store_zip(&files);
+    let u32_at = |pos: usize| u32::from_le_bytes(z[pos..pos + 4].try_into().unwrap());
+    let u16_at = |pos: usize| u16::from_le_bytes(z[pos..pos + 2].try_into().unwrap()) as usize;
+    let end = z.len() - 22;
+    assert_eq!(u32_at(end), 0x06054b50);
+    assert_eq!(u16_at(end + 10), 2);
+    let mut pos = 0;
+    // Known answers computed independently with node:zlib.crc32.
+    for ((name, data), crc) in files.into_iter().zip([993417815, 2654700086]) {
+        assert_eq!(u32_at(pos), 0x04034b50);
+        assert_eq!(u32_at(pos + 14), crc);
+        assert_eq!(u32_at(pos + 18) as usize, data.len());
+        assert_eq!(u16_at(pos + 26), name.len());
+        pos += 30;
+        assert_eq!(&z[pos..pos + name.len()], name.as_bytes());
+        pos += name.len();
+        assert_eq!(&z[pos..pos + data.len()], data.as_bytes());
+        pos += data.len();
+    }
+    assert_eq!(u32_at(end + 16) as usize, pos);
+    assert_eq!(u32_at(pos), 0x02014b50);
+}
+
+#[tokio::test]
+async fn vercel_runtime_payload_polling_and_build_errors() {
+    for runtime in [None, Some("node"), Some("bun")] {
+        let m=Mock::new(vec![(404,json!({})),(200,json!({"id":"dep","readyState":"QUEUED"})),(200,json!({"readyState":"READY","alias":["my-relay-team.vercel.app","my-relay.vercel.app"]}))]).await;
+        let result = m
+            .deploy(DeployInput {
+                runtime: runtime.map(str::to_string),
+                ..input("vercel")
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.url, "https://my-relay.vercel.app");
+        let calls = m.take();
+        assert_eq!(calls[2].uri.path(), "/v13/deployments/dep");
+        let body = calls[1].json();
+        assert_eq!(body["target"], "production");
+        assert_eq!(body["env"]["POLYGATE_RELAY_TOKEN"], result.access_token);
+        assert_eq!(body["projectSettings"]["serverlessFunctionRegion"], "fra1");
+        let file = |name: &str| {
+            body["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["file"] == name)
+                .unwrap()["data"]
+                .as_str()
+                .unwrap()
+        };
+        assert!(file("api/relay.js").contains("x-relay-runtime"));
+        let cfg: Value = serde_json::from_str(file("vercel.json")).unwrap();
+        let pkg: Value = serde_json::from_str(file("package.json")).unwrap();
+        assert_eq!(cfg["regions"], json!(["fra1"]));
+        assert_eq!(cfg["functions"]["api/relay.js"]["maxDuration"], 300);
+        if runtime == Some("node") {
+            assert_eq!(result.runtime, "node-bun-ciphers");
+            assert!(cfg.get("bunVersion").is_none());
+            assert_eq!(pkg["type"], "module");
+        } else {
+            assert_eq!(result.runtime, "bun");
+            assert_eq!(cfg["bunVersion"], "1.x");
+            assert!(pkg.get("type").is_none());
+        }
+    }
+    let m = Mock::new(vec![
+        (404, json!({})),
+        (200, json!({"id":"dep","readyState":"QUEUED"})),
+        (
+            200,
+            json!({"readyState":"ERROR","errorMessage":format!("Build failed {TOKEN}")}),
+        ),
+    ])
+    .await;
+    let err = m.deploy(input("vercel")).await.unwrap_err();
+    assert!(err.1.contains("Build failed"));
+    assert!(!err.1.contains(TOKEN));
+}
+
+#[tokio::test]
+async fn vercel_plan_team_scope_pagination_and_limits() {
+    for plan in ["hobby", "pro"] {
+        let hobby = plan == "hobby";
+        let m = Mock::new(vec![
+            (
+                200,
+                json!({"teams":[{"id":"team_1","slug":"me","billing":{"plan":plan}}]}),
+            ),
+            (
+                200,
+                json!({"projects":[{},{},{}],"pagination":{"next":(!hobby).then_some(1)}}),
+            ),
+        ])
+        .await;
+        assert!(
+            inspect_vercel(&m.client, Exit::Direct {}, &m.ep, "x", None)
+                .await
+                .unwrap_err()
+                .1
+                .contains("token")
+        );
+        let result = inspect_vercel(&m.client, Exit::Direct {}, &m.ep, TOKEN, None)
+            .await
+            .unwrap();
+        assert_eq!(result["team"], "me");
+        assert_eq!(result["plan"], plan);
+        assert_eq!(result["projects"], 3);
+        assert_eq!(result["projectsMore"], !hobby);
+        if hobby {
+            assert_eq!(
+                result["limits"],
+                json!({"regionsPerProject":1,"deploymentsPerDay":100,"projects":200})
+            );
+        } else {
+            assert_eq!(result["limits"]["regionsPerProject"], 5);
+            assert!(result["limits"]["projects"].is_null());
+        }
+        let log = m.take();
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].headers["authorization"], format!("Bearer {TOKEN}"));
+        assert!(log[1].uri.query().unwrap().contains("teamId=team_1"));
+    }
+}
