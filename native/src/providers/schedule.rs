@@ -101,6 +101,26 @@ pub unsafe extern "C" fn pg_provider_schedule_v1(
 mod tests {
     use super::*;
     #[test]
+    fn qwen_schedule_is_a_permutation_of_ready_accounts() {
+        let ready = [true, false, true];
+        assert_eq!(qwen(&ready, Some(0), None, true), [2, 0]);
+        assert_eq!(qwen(&ready, Some(0), Some(0), true), [0, 2]);
+        for mask in 0u8..16 {
+            let ready = [1, 2, 4, 8].map(|bit| mask & bit != 0);
+            let expected: Vec<_> = (0..4).filter(|&i| ready[i]).collect();
+            for selected in [None, Some(0), Some(3), Some(4)] {
+                for manual in [None, Some(0), Some(1), Some(3), Some(4)] {
+                    for rotate in [true, false] {
+                        let mut order = qwen(&ready, selected, manual, rotate);
+                        order.sort_unstable();
+                        assert_eq!(order, expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn unavailable_manual_selection_preserves_the_rotation() {
         let ready = [true, false, true, true];
         assert_eq!(qwen(&ready, Some(2), Some(1), true), [3, 0, 2]);
