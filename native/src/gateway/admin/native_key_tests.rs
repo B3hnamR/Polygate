@@ -470,3 +470,6 @@ mod dashboard_contract_tests;
 
 #[path = "key_smoke_tests.rs"]
 mod key_smoke_tests;
+
+#[path = "logbook_tests.rs"]
+mod logbook_tests;

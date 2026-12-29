@@ -81,6 +81,7 @@ fn filter_events(
                 .collect()
         })
         .unwrap_or_default();
+    let level_set = level_set.into_iter().filter(|l| matches!(l.as_str(), "info" | "warn" | "error")).collect::<std::collections::HashSet<_>>();
     let source_set: std::collections::HashSet<String> = param("source")
         .map(|s| {
             s.split(',')
@@ -93,6 +94,7 @@ fn filter_events(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty());
     let from_ms = param("from").and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let to_ms = param("to").and_then(|s| s.parse::<u64>().ok());
     let after_id = param("after").and_then(|s| s.parse::<u64>().ok());
     let before_id = param("before").and_then(|s| s.parse::<u64>().ok());
     let limit = param("limit")
@@ -111,12 +113,22 @@ fn filter_events(
         } else {
             e.level.as_str()
         };
+        if e.ts_ms < from_ms || to_ms.is_some_and(|end| e.ts_ms > end) {
+            continue;
+        }
+        let mut detail = json!({});
+        if let Some(status) = e.status { detail["status"] = json!(status); }
+        if let Some(provider) = &e.provider { detail["provider"] = json!(provider); }
+        if q_f.as_deref().is_some_and(|q| {
+            !e.message.to_ascii_lowercase().contains(q)
+                && !e.tag.to_ascii_lowercase().contains(q)
+                && !detail.to_string().to_ascii_lowercase().contains(q)
+        }) {
+            continue;
+        }
         let next = levels.get(lvl).and_then(Value::as_u64).unwrap_or(0) + 1;
         levels.insert(lvl.to_owned(), json!(next));
         *source_counts.entry(e.tag.clone()).or_default() += 1;
-        if from_ms > 0 && e.ts_ms < from_ms {
-            continue;
-        }
         if after_id.is_some_and(|aid| entry_id <= aid) {
             continue;
         }
@@ -129,18 +141,13 @@ fn filter_events(
         if !source_set.is_empty() && !source_set.contains(&e.tag.to_ascii_lowercase()) {
             continue;
         }
-        if q_f.as_deref().is_some_and(|q| {
-            !e.message.to_ascii_lowercase().contains(q)
-                && !e.tag.to_ascii_lowercase().contains(q)
-        }) {
-            continue;
-        }
         entries.push(json!({
             "id": entry_id,
             "time": e.ts_ms,
             "level": lvl,
             "source": e.tag,
             "message": e.message,
+            "detail": detail,
         }));
         filtered_events.push(e.clone());
     }
@@ -170,15 +177,17 @@ pub fn events_json(state: &StandaloneState, query: &str) -> Response {
 
 pub fn events_export_response(state: &StandaloneState, query: &str) -> Response {
     let is_txt = query.split('&').any(|kv| kv == "format=txt");
-    let (entries, _, _, _, _, _) = filter_events(state, query);
+    let (mut entries, _, _, _, _, _) = filter_events(state, query);
+    entries.reverse();
+    let stamp = now_ms();
     let mut resp = if is_txt {
         let text: String = entries
             .iter()
             .map(|e| {
                 format!(
-                    "[{}] {} {}: {}\n",
+                    "[{}] {} {} {}\n",
                     e.get("time").and_then(Value::as_u64).unwrap_or(0),
-                    e.get("level").and_then(Value::as_str).unwrap_or("info"),
+                    e.get("level").and_then(Value::as_str).unwrap_or("info").to_ascii_uppercase(),
                     e.get("source").and_then(Value::as_str).unwrap_or(""),
                     e.get("message").and_then(Value::as_str).unwrap_or(""),
                 )
@@ -191,7 +200,7 @@ pub fn events_export_response(state: &StandaloneState, query: &str) -> Response 
         );
         r.headers_mut().insert(
             axum::http::header::CONTENT_DISPOSITION,
-            axum::http::HeaderValue::from_static("attachment; filename=\"polygate-logs.txt\""),
+            axum::http::HeaderValue::from_str(&format!("attachment; filename=\"polygate-logs-{stamp}.txt\"")).unwrap(),
         );
         r
     } else {
@@ -207,7 +216,7 @@ pub fn events_export_response(state: &StandaloneState, query: &str) -> Response 
         );
         r.headers_mut().insert(
             axum::http::header::CONTENT_DISPOSITION,
-            axum::http::HeaderValue::from_static("attachment; filename=\"polygate-logs.ndjson\""),
+            axum::http::HeaderValue::from_str(&format!("attachment; filename=\"polygate-logs-{stamp}.ndjson\"")).unwrap(),
         );
         r
     };

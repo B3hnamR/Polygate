@@ -1,0 +1,195 @@
+use super::*;
+use crate::gateway::native_diagnostics::{EventLogbook, LogEvent};
+async fn page(f: &Fixture, q: &str) -> Value {
+    f.client
+        .get(format!("{}/admin/events?{q}", f.base))
+        .bearer_auth("synthetic")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+#[tokio::test]
+async fn logbook_pages_counts_search_and_exports_follow_event_order() {
+    let f = fixture().await;
+    let book = &f.state.events;
+    book.clear();
+    let push = |i: u64| {
+        book.push(LogEvent {
+            ts_ms: i + 100,
+            level: if i == 4 { "error" } else { "info" }.into(),
+            tag: if i == 4 { "requests" } else { "gateway" }.into(),
+            message: format!("entry {i}"),
+            status: (i == 4).then_some(502),
+            ..Default::default()
+        })
+    };
+    for i in 0..5 {
+        push(i);
+    }
+    let first = page(&f, "limit=2").await;
+    assert_eq!(first["more"], true);
+    assert_eq!(first["entries"][0]["message"], "entry 4");
+    assert_eq!(first["entries"][1]["message"], "entry 3");
+    let older = page(
+        &f,
+        &format!("before={}&limit=10", first["entries"][1]["id"]),
+    )
+    .await;
+    assert_eq!(older["more"], false);
+    assert_eq!(
+        older["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["message"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["entry 2", "entry 1", "entry 0"]
+    );
+    push(5);
+    let live = page(&f, &format!("after={}", first["entries"][0]["id"])).await;
+    assert_eq!(live["total"], 1);
+    assert_eq!(live["entries"][0]["message"], "entry 5");
+    let filtered = page(&f, "from=103&to=104&level=ERROR,bogus&source=REQUESTS").await;
+    assert_eq!(filtered["levels"], json!({"error":1,"info":1}));
+    assert_eq!(filtered["total"], 1);
+    assert_eq!(page(&f, "q=502").await["total"], 1);
+    assert_eq!(page(&f, "q=100%25").await["total"], 0);
+    assert_eq!(
+        page(&f, "level=bogus&limit=-3&q=%20ENTRY%20").await["total"],
+        6
+    );
+    let export = |q: &str| {
+        f.client
+            .get(format!("{}/admin/events/export?{q}", f.base))
+            .bearer_auth("synthetic")
+            .send()
+    };
+    let text = export("format=txt").await.unwrap().text().await.unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 6);
+    assert!(lines[0].contains("INFO gateway entry 0"));
+    assert!(lines[4].contains("ERROR requests entry 4"));
+    let json = export("format=json&level=error").await.unwrap();
+    assert!(
+        json.headers()["content-disposition"]
+            .to_str()
+            .unwrap()
+            .contains("polygate-logs-")
+    );
+    let row: Value = json.json().await.unwrap();
+    assert_eq!(row["message"], "entry 4");
+    assert_eq!(row["detail"]["status"], 502);
+}
+
+#[tokio::test]
+async fn logbook_reports_approved_actions_and_refusals_without_request_data() {
+    let f = fixture().await;
+    f.state.events.clear();
+    let post = |path: &str, v: Value| {
+        f.client
+            .post(format!("{}/admin/{path}", f.base))
+            .bearer_auth("synthetic")
+            .json(&v)
+            .send()
+    };
+    assert!(
+        post("settings", json!({"maxConcurrent":6}))
+            .await
+            .unwrap()
+            .status()
+            .is_success()
+    );
+    assert!(
+        post("providers", json!({"name":""}))
+            .await
+            .unwrap()
+            .status()
+            .is_client_error()
+    );
+    assert_eq!(
+        f.client
+            .get(format!("{}/v1/models", f.base))
+            .bearer_auth("wrong-key")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let result = page(&f, "").await.to_string();
+    for msg in [
+        "Gateway settings saved",
+        "Provider failed:",
+        "401 GET /v1/models",
+    ] {
+        assert!(result.contains(msg), "{result}");
+    }
+    assert!(!result.contains("wrong-key"));
+    assert_eq!(
+        f.client
+            .get(format!("{}/admin/events", f.base))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(post("events/clear", json!({})).await.unwrap().status(), 200);
+    let remaining = page(&f, "").await;
+    assert_eq!(remaining["total"], 1);
+    assert_eq!(remaining["entries"][0]["message"], "Logs cleared");
+}
+
+#[test]
+fn logbook_redacts_generated_keys_in_messages_and_provider_fields_before_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let book = EventLogbook::open(dir.path());
+    let secret = crate::gateway::native_keys::new_secret().unwrap();
+    book.push(LogEvent {
+        ts_ms: crate::gateway::native_keys::now_ms(),
+        message: format!("sent {secret} with Bearer abc.def"),
+        provider: Some(secret.clone()),
+        ..Default::default()
+    });
+    let data = EventLogbook::open(dir.path()).export_ndjson(None, None);
+    assert!(data.contains("[redacted]"));
+    assert!(!data.contains(&secret));
+    assert!(!data.contains("abc.def"));
+}
+
+#[test]
+fn logbook_start_records_version_and_socket_only() {
+    let events = EventLogbook::default();
+    events.record_start("user:secret@host");
+    events.record_start("127.0.0.1:14318");
+    let rows = events.query(None, Some("gateway"), 5);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].message.contains(env!("CARGO_PKG_VERSION")));
+    assert!(rows[0].message.contains("127.0.0.1:14318"));
+}
+
+#[tokio::test]
+async fn analytics_markers_never_grant_admin_access() {
+    let f = fixture().await;
+    for (path, marker) in [
+        ("events?level=error", "events"),
+        ("events/export?format=json", "events"),
+        ("state", "requests"),
+        ("diagnostics?failures=999&baseline=-1", "requests"),
+        ("request?id=a%2Fb", "requests"),
+    ] {
+        let reply = f
+            .client
+            .get(format!("{}/admin/{path}", f.base))
+            .header("x-pg-analytics", marker)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 401, "{path}");
+    }
+}
