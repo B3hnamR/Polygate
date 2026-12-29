@@ -110,7 +110,7 @@ pub async fn try_handle(
                 obj.entry("strategy").or_insert(json!("single"));
                 obj.entry("fallback").or_insert(json!(true));
                 obj.entry("rotate").or_insert(json!(false));
-                obj.entry("cooldowns").or_insert(json!(true));
+                obj.entry("cooldowns").or_insert(json!(false));
                 obj.entry("autoProbe").or_insert(json!(false));
                 obj.entry("failover").or_insert(json!(true));
                 obj.entry("allowDirect").or_insert(json!(false));

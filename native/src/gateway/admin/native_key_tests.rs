@@ -302,6 +302,7 @@ fn every_profile_gets_one_client_key_and_no_old_default_limits() {
     super::native_keys::prepare(root).unwrap();
     let first = crate::storage::load_settings(root).unwrap();
     assert_eq!(first["maxConcurrent"], 0);
+    assert_eq!(first["keys"][0]["limit"], 0);
     assert!(
         first["keys"][0]["value"]
             .as_str()

@@ -103,3 +103,100 @@ async fn cancelling_one_waiter_leaves_the_other_key_active() {
     drop((first, other));
     assert_eq!(gate.counts(), (0, 0));
 }
+
+#[tokio::test]
+async fn unlimited_gateway_and_key_admit_fifty_without_waiters() {
+    let gate = KeyGate::default();
+    let key = ClientKey::read(&json!({"id":"k","enabled":true,"limit":0}));
+    let settings = json!({"maxConcurrent":0,"maxQueue":0});
+    let mut holds = Vec::new();
+    for _ in 0..50 {
+        holds.push(
+            gate.admit(&key, &settings, Duration::from_secs(1))
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(gate.counts(), (50, 0));
+    drop(holds);
+    assert_eq!(gate.counts(), (0, 0));
+}
+
+#[tokio::test]
+async fn full_queue_rejects_global_and_per_key_excess_independently() {
+    for (global, limit) in [(0, 1), (1, 0)] {
+        let gate = KeyGate::default();
+        let key = |id| ClientKey::read(&json!({"id":id,"limit":limit,"enabled":true}));
+        let settings = json!({"maxConcurrent":global,"maxQueue":0});
+        let timeout = Duration::from_secs(1);
+        let held = gate.admit(&key("a"), &settings, timeout).await.unwrap();
+        let refusal = gate
+            .admit(&key("a"), &settings, timeout)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(refusal.kind, "queue_full");
+        let other = gate.admit(&key("b"), &settings, timeout).await;
+        assert_eq!(other.is_ok(), global == 0);
+        drop((held, other));
+        assert_eq!(gate.counts(), (0, 0));
+    }
+}
+
+#[test]
+fn legacy_concurrency_defaults_migrate_once_and_keep_explicit_choices() {
+    for (before, after) in [(4, 0), (12, 12)] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("vault.key"), [0x55u8; 32]).unwrap();
+        crate::storage::save_settings(
+            root,
+            json!({"providers":[],"maxConcurrent":before,
+            "keys":[{"id":"a","limit":4},{"id":"b","limit":12}]}),
+        )
+        .unwrap();
+        crate::gateway::native_keys::prepare(root).unwrap();
+        let mut saved = crate::storage::load_settings(root).unwrap();
+        assert_eq!(saved["maxConcurrent"], after);
+        assert_eq!(saved["keys"][0]["limit"], 0);
+        assert_eq!(saved["keys"][1]["limit"], 12);
+        assert_eq!(saved["noLimitDefaults"], true);
+        saved["maxConcurrent"] = json!(4);
+        saved["keys"][0]["limit"] = json!(4);
+        crate::storage::save_settings(root, saved).unwrap();
+        crate::gateway::native_keys::prepare(root).unwrap();
+        let again = crate::storage::load_settings(root).unwrap();
+        assert_eq!(again["maxConcurrent"], 4);
+        assert_eq!(again["keys"][0]["limit"], 4);
+    }
+}
+
+#[tokio::test]
+async fn dashboard_defaults_match_admission_and_inference_without_overriding_saved_values() {
+    let f = fixture().await;
+    for (saved, concurrency, cooldowns) in [(false, 0, false), (true, 8, true)] {
+        if saved {
+            crate::storage::update_settings(&f.state_dir, |s| {
+                s["maxConcurrent"] = json!(concurrency);
+                s["cooldowns"] = json!(cooldowns);
+                Ok::<_, ()>(())
+            })
+            .unwrap()
+            .unwrap();
+        }
+        let state = f
+            .client
+            .get(format!("{}/admin/state", f.base))
+            .bearer_auth("synthetic")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(state["settings"]["maxConcurrent"], concurrency);
+        assert_eq!(state["settings"]["cooldowns"], cooldowns);
+    }
+}
