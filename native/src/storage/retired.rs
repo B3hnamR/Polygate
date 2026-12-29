@@ -38,13 +38,20 @@ pub(super) fn clean(settings: &mut Value) -> bool {
 #[test]
 fn retirement_is_idempotent_and_preserves_external_clients() {
     let mut s = serde_json::json!({
-        "agent":{"trustedFolders":["old"]}, "agentBackups":true, "agentMaxSteps":20,
+        "agent":{"trustedFolders":["old"]}, "agentBackups":true, "agentMaxSteps":20, "agentFreeAllowDrift":true,
         "keys":[{"id":"internal","agent":true},{"id":"user","name":"Polygate Agent"}],
         "defaultKeyId":"internal", "mcp":{"agentTools":[1],"servers":[{"keys":["internal"]}]},
         "freebuff":{"workspace":{"enabled":true}}
     });
     assert!(clean(&mut s));
+    let expected = serde_json::json!({
+        "keys":[{"id":"user","name":"Polygate Agent"}],
+        "mcp":{"servers":[{"keys":["internal"]}]},
+        "freebuff":{"workspace":{"enabled":true}}
+    });
+    assert_eq!(s, expected);
     assert!(!clean(&mut s));
+    assert_eq!(s, expected);
     assert_eq!(
         s["keys"],
         serde_json::json!([{"id":"user","name":"Polygate Agent"}])
