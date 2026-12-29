@@ -62,49 +62,43 @@ pub async fn update_servers(state: &StandaloneState) -> (u16, Value) {
         }
         return (502, json!({ "ok": false, "error": msg }));
     }
-    let offered: HashSet<String> = parsed
-        .iter()
-        .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_owned))
-        .collect();
-    let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
-        if let Some(root) = s.as_object_mut() {
-            let sf = root.entry("surfshark").or_insert_with(|| json!({}));
-            if let Some(obj) = sf.as_object_mut() {
-                obj.insert("servers".into(), Value::Array(parsed.clone()));
-                obj.insert("updatedAt".into(), json!(now_ms()));
-                let keep_regs: Vec<String> = obj
-                    .get("regions")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Value::as_str)
-                            .filter(|r| offered.contains(*r))
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let pin = obj
-                    .get("pinned")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                if !offered.contains(&pin) {
-                    obj.insert(
-                        "pinned".into(),
-                        json!(keep_regs.first().cloned().unwrap_or_default()),
-                    );
-                }
-                obj.insert("regions".into(), json!(keep_regs));
-            }
-        }
-        Ok::<_, ()>(())
-    });
+    if !store_catalog(&state.backend.state_dir, parsed) {
+        return (500, json!({"ok":false,"error":"Could not save Surfshark servers."}));
+    }
     let fresh = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let mut doc = status(&fresh);
     if let Some(o) = doc.as_object_mut() {
         o.insert("ok".into(), json!(true));
     }
     (200, doc)
+}
+
+pub(super) fn store_catalog(root_dir: &std::path::Path, parsed: Vec<Value>) -> bool {
+    if parsed.is_empty() { return false; }
+    let offered: HashSet<String> = parsed
+        .iter()
+        .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    if offered.is_empty() { return false; }
+    let saved = crate::storage::update_settings(root_dir, |s| {
+        let root = s.as_object_mut().ok_or(())?;
+        let sf = root.entry("surfshark").or_insert_with(|| json!({}));
+        let obj = sf.as_object_mut().ok_or(())?;
+        let keep: Vec<String> = obj.get("regions")
+            .and_then(Value::as_array).into_iter().flatten()
+            .filter_map(Value::as_str)
+            .filter(|id| offered.contains(*id))
+            .map(str::to_owned).collect();
+        let pin = obj.get("pinned").and_then(Value::as_str).unwrap_or("");
+        if !offered.contains(pin) {
+            obj.insert("pinned".into(), json!(keep.first().cloned().unwrap_or_default()));
+        }
+        obj.insert("regions".into(), json!(keep));
+        obj.insert("servers".into(), Value::Array(parsed));
+        obj.insert("updatedAt".into(), json!(now_ms()));
+        Ok::<_, ()>(())
+    });
+    matches!(saved, Ok(Ok(())))
 }
 
 pub async fn connect(state: &StandaloneState) -> (u16, Value) {
@@ -288,6 +282,9 @@ pub fn apply_settings(state: &StandaloneState, patch: Value) -> (u16, Value) {
         let root = s.as_object_mut().ok_or("corrupt_settings")?;
         let sf = root.entry("surfshark").or_insert_with(|| json!({}));
         let dst = sf.as_object_mut().ok_or("corrupt_settings")?;
+        let offered: HashSet<String> = dst.get("servers")
+            .and_then(Value::as_array).into_iter().flatten()
+            .filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
         for (k, v) in obj {
             match k.as_str() {
                 "mode" => {
@@ -305,6 +302,9 @@ pub fn apply_settings(state: &StandaloneState, patch: Value) -> (u16, Value) {
                         let lo = item.as_str().unwrap_or("").trim().to_ascii_lowercase();
                         if !is_valid_id(&lo) {
                             return Err("Invalid Surfshark location");
+                        }
+                        if !offered.is_empty() && !offered.contains(&lo) {
+                            return Err("A chosen location is no longer in Surfshark's server list. Remove it or update servers.");
                         }
                         if seen.insert(lo.clone()) {
                             clean.push(lo);

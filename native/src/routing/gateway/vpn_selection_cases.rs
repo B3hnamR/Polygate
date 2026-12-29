@@ -159,3 +159,49 @@ async fn idle_psiphon_settings_validate_and_keep_reported_and_chosen_regions_dis
         json!(["DE", "NL", "RS", "SE"])
     );
 }
+
+#[tokio::test]
+async fn surfshark_catalog_edits_preserve_selection_until_a_valid_refresh() {
+    let _lock = VPN_TEST_LOCK.lock().await;
+    let _cleanup = ProbeCleanup;
+    native_surfshark::clear_test_instances();
+    let (state, _dir) = make_test_state(json!({"providers":[],"routes":[],"enabled":true})).await;
+    let root = &state.backend.state_dir;
+    let saved = || crate::storage::load_settings(root).unwrap()["surfshark"].clone();
+    let apply = |body| native_surfshark::apply_settings(&state, body);
+    let many: Vec<_> = (0..140).map(|i| format!("xx-{i:03}")).collect();
+    let mut servers: Vec<_> = many.iter().map(|id| json!({"id":id})).collect();
+    servers.extend([
+        json!({"id":"de-fra"}),
+        json!({"id":"nl-ams"}),
+        json!({"id":"za-jnb"}),
+    ]);
+    assert!(native_surfshark::store_catalog(root, servers));
+    assert_eq!(apply(json!({"regions":["DE-FRA","bad location!"]})).0, 400);
+    assert_eq!(apply(json!({"regions":many})).0, 200);
+    assert_eq!(saved()["regions"], json!(many));
+    let before = saved();
+    assert_eq!(
+        apply(json!({"mode":"single","regions":["xx-retired"]})).0,
+        400
+    );
+    assert_eq!(saved(), before);
+    assert_eq!(
+        apply(json!({"regions":["DE-FRA","nl-ams"],"mode":"single","pinned":"ZA-JNB"})).0,
+        200
+    );
+    assert_eq!(saved()["regions"], json!(["de-fra", "nl-ams"]));
+    assert_eq!(saved()["pinned"], "de-fra");
+    assert_eq!(
+        apply(json!({"regions":["de-fra","za-jnb"],"pinned":"za-jnb"})).0,
+        200
+    );
+    let old = saved();
+    assert!(!native_surfshark::store_catalog(root, vec![]));
+    assert_eq!(saved(), old);
+    let fresh = vec![json!({"id":"de-fra"}), json!({"id":"nl-ams"})];
+    assert!(native_surfshark::store_catalog(root, fresh.clone()));
+    assert_eq!(saved()["regions"], json!(["de-fra"]));
+    assert_eq!(saved()["pinned"], "de-fra");
+    assert_eq!(saved()["servers"], json!(fresh));
+}
