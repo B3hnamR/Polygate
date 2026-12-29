@@ -43,7 +43,7 @@ pub(super) fn sole_users(settings: &Value, id: &str) -> Vec<String> {
     users
 }
 
-fn change(settings: &mut Value, path: &str, v: &Value) -> Result<Value, Refusal> {
+pub(super) fn change(settings: &mut Value, path: &str, v: &Value) -> Result<Value, Refusal> {
     let id = v["id"].as_str().unwrap_or("");
     let existing = settings["routes"]
         .as_array()

@@ -521,37 +521,8 @@ pub async fn handle_relay_deploy(
     }
 }
 
-/// Shared handler for `POST /admin/relays/update`.
-fn infer_relay_platform_and_name(route: &Value, val: &Value) -> (String, String) {
-    let url = route.get("url").and_then(Value::as_str).unwrap_or("");
-    let host = url::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
-        .unwrap_or_default();
-    let platform = route
-        .pointer("/deployed/platform")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            val.get("platform")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-        })
-        .unwrap_or_else(|| super::native_metrics::infer_relay_platform_from_url(url))
-        .to_owned();
-    let name = route
-        .pointer("/deployed/name")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            val.get("name")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-        })
-        .map(str::to_owned)
-        .unwrap_or_else(|| host.split('.').next().unwrap_or("").to_owned());
-    (platform, name)
-}
+#[path = "../relays/management.rs"]
+mod management;
 
 fn persist_deploy_token(
     state_dir: &std::path::Path,
@@ -605,13 +576,12 @@ pub async fn handle_relay_update(
         );
     };
     let deployed = route.get("deployed");
-    let (platform, inferred_name) = infer_relay_platform_and_name(&route, &val);
-    if platform.is_empty() {
+    let Some((platform, inferred_name)) = management::project(&route) else {
         return (
             axum::http::StatusCode::BAD_REQUEST,
             json!({ "error": "Polygate did not deploy this relay, so it cannot update it." }),
         );
-    }
+    };
     let Some(access) = route
         .get("token")
         .and_then(Value::as_str)
@@ -638,17 +608,10 @@ pub async fn handle_relay_update(
             .trim()
             .to_owned()
     };
-    let account_id = val
-        .get("accountId")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            deployed
-                .and_then(|d| d.get("account"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        });
+    let account_id = match management::account(&settings, &route, &val, &platform) {
+        Ok(account) => account,
+        Err(error) => return error,
+    };
     let input = DeployInput {
         platform: platform.clone(),
         token: token.clone(),
@@ -796,10 +759,15 @@ pub async fn handle_relay_remove(
         );
     };
     let deployed = route.get("deployed");
-    let (platform, name) = infer_relay_platform_and_name(&route, &val);
+    let Some((platform, name)) = management::project(&route) else {
+        return (axum::http::StatusCode::BAD_REQUEST,json!({"error":"Polygate did not deploy this relay."}));
+    };
+    if let Err((status, reason)) = management::remove(&mut settings.clone(), &route) {
+        return (status, json!({"error":reason}));
+    }
     let use_saved = val.get("useSaved").and_then(Value::as_bool) == Some(true);
     let remember = val.get("remember").and_then(Value::as_bool) == Some(true);
-    if !platform.is_empty() && !name.is_empty() {
+    {
         let token = if use_saved {
             settings
                 .get("deployTokens")
@@ -820,27 +788,11 @@ pub async fn handle_relay_remove(
                 json!({ "ok": false, "error": format!("Enter a {platform} token to remove this deployed relay from the cloud.") }),
             );
         }
-        let saved_acct = deployed
-            .and_then(|d| d.get("account"))
-            .and_then(Value::as_str);
-        let req_acct = val
-            .get("accountId")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty());
-        if let (Some(expected), Some(got)) = (saved_acct, req_acct)
-            && !expected.is_empty()
-            && expected != got
-        {
-            return (
-                axum::http::StatusCode::CONFLICT,
-                json!({
-                    "ok": false,
-                    "error": "wrong_account",
-                    "detail": format!("This relay belongs to account {expected}, not {got}."),
-                }),
-            );
-        }
-        let acct = req_acct.or(saved_acct);
+        let account = match management::account(&settings, &route, &val, &platform) {
+            Ok(account) => account,
+            Err(error) => return error,
+        };
+        let acct = account.as_deref();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
@@ -872,23 +824,12 @@ pub async fn handle_relay_remove(
             persist_deploy_token(&state.backend.state_dir, &platform, &token, acct);
         }
     }
-    if crate::storage::update_settings(&state.backend.state_dir, |s| {
-        if let Some(arr) = s.get_mut("routes").and_then(Value::as_array_mut) {
-            arr.retain(|r| r.get("id").and_then(Value::as_str) != Some(id));
-        }
-        if s.get("routeId").and_then(Value::as_str) == Some(id)
-            && let Some(root) = s.as_object_mut()
-        {
-            root.insert("routeId".into(), json!("direct"));
-        }
-        Ok::<_, ()>(())
-    })
-    .is_err()
-    {
-        return (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": "save_failed" }),
-        );
+    match crate::storage::update_settings(&state.backend.state_dir, |s| {
+        management::remove(s, &route)
+    }) {
+        Ok(Ok(())) => (),
+        Ok(Err((status, reason))) => return (status, json!({"error":reason})),
+        Err(_) => return (axum::http::StatusCode::INTERNAL_SERVER_ERROR, json!({"error":"save_failed"})),
     }
     (axum::http::StatusCode::OK, json!({ "ok": true }))
 }

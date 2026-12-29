@@ -739,3 +739,6 @@ async fn rejected_platform_token_is_redacted_and_never_remembered() {
             .is_none()
     );
 }
+
+#[path = "management_tests.rs"]
+mod management_tests;
