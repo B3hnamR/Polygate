@@ -310,70 +310,21 @@ pub async fn reconnect_server(
 
 pub async fn probe_server(
     client: &reqwest::Client,
-    mcp: &McpHub,
-    val: &Value,
+    entry: &McpServerEntry,
 ) -> Result<Value, &'static str> {
-    let explicit_url = val.get("url").and_then(Value::as_str).unwrap_or("").trim();
-    let explicit_cmd = val
-        .get("command")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    let explicit_args: Vec<String> = val
-        .get("args")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    let id_opt = val
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    let entry_opt = id_opt.and_then(|id| mcp.server_entry(id));
-    let resolved_url = if !explicit_url.is_empty() {
-        explicit_url.to_owned()
-    } else {
-        entry_opt
-            .as_ref()
-            .and_then(|e| e.url.clone())
-            .unwrap_or_default()
-    };
-    let resolved_headers = entry_opt
-        .as_ref()
-        .map(|e| e.headers.clone())
-        .unwrap_or_default();
-    let timeout_sec = val
-        .get("timeoutSec")
-        .and_then(Value::as_u64)
-        .or_else(|| entry_opt.as_ref().and_then(|e| e.timeout_sec))
-        .unwrap_or(30);
-    let resolved_cmd = if !explicit_cmd.is_empty() {
-        let mut e = entry_opt.unwrap_or_default();
-        e.command = Some(explicit_cmd.to_owned());
-        e.args = explicit_args;
-        Some(e)
-    } else {
-        entry_opt.filter(|e| e.command.as_deref().is_some_and(|c| !c.is_empty()))
-    };
-    if resolved_url.is_empty() && resolved_cmd.is_none() {
-        return Err("missing_url");
-    }
+    let resolved_url = entry.url.as_deref().unwrap_or("");
     let started = std::time::Instant::now();
     let res = if !resolved_url.is_empty() {
         http_rpc_with_opts(
             client,
-            &resolved_url,
-            &resolved_headers,
-            timeout_sec,
+            resolved_url,
+            &entry.headers,
+            entry.timeout_sec.unwrap_or(30),
             "tools/list",
             json!({}),
         )
         .await
-    } else if let Some(entry) = resolved_cmd.as_ref() {
+    } else if entry.command.is_some() {
         stdio_rpc_entry(entry, "tools/list", json!({})).await
     } else {
         Err("missing_url".to_owned())

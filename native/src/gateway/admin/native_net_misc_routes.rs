@@ -168,23 +168,12 @@ pub async fn try_handle(
                             .or_else(|| doc.as_object());
                         if let Some(entries) = map {
                             for (name, spec) in entries {
-                                let url = spec.get("url").and_then(Value::as_str).filter(|s| !s.is_empty());
-                                let cmd = spec.get("command").and_then(Value::as_str).filter(|s| !s.is_empty());
-                                if url.is_some() || cmd.is_some() {
-                                    let mut obj = spec.clone();
-                                    if let Some(m) = obj.as_object_mut() {
-                                        m.insert("id".into(), json!(name));
-                                        m.entry("name").or_insert(json!(name));
-                                        m.entry("enabled").or_insert(json!(true));
-                                    }
-                                    if let Ok(entry) = serde_json::from_value::<McpServerEntry>(obj) {
+                                match super::mcp_editor::import(&state.mcp, name, spec.clone()) {
+                                    Ok(entry) => {
                                         state.mcp.upsert_server(entry);
                                         added.push(name.clone());
-                                    } else {
-                                        skipped.push(json!({ "name": name, "reason": "invalid_entry" }));
                                     }
-                                } else {
-                                    skipped.push(json!({ "name": name, "reason": "missing_endpoint" }));
+                                    Err(reason) => skipped.push(json!({"name":name,"reason":reason})),
                                 }
                             }
                         }
@@ -193,7 +182,7 @@ pub async fn try_handle(
                 }
             } else if let Some(arr) = val.get("servers").and_then(Value::as_array) {
                 for item in arr {
-                    if let Ok(entry) = serde_json::from_value::<McpServerEntry>(item.clone()) {
+                    if let Some(id) = item["id"].as_str() && let Ok(entry) = super::mcp_editor::import(&state.mcp, id, item.clone()) {
                         let name = entry.id.clone();
                         state.mcp.upsert_server(entry);
                         added.push(name);
@@ -215,15 +204,15 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let saved = val["id"].as_str().and_then(|id| state.mcp.server_entry(id));
-            let url = val["url"].as_str().filter(|s| !s.trim().is_empty())
-                .or_else(|| saved.as_ref()?.url.as_deref());
-            let pin = val["routeId"].as_str().or_else(|| saved.as_ref()?.route_id.as_deref());
-            let client = match super::mcp_exit::client(state, url, pin) {
+            let entry = match super::mcp_editor::prepare(&state.mcp, val) {
+                Ok(v) => v,
+                Err(e) => return Some(bad_req(e)),
+            };
+            let client = match super::mcp_exit::client(state, entry.url.as_deref(), entry.route_id.as_deref()) {
                 Ok(client) => client,
                 Err(message) => return Some(bad_req(&message)),
             };
-            match super::native_mcp_client::probe_server(&client, &state.mcp, &val)
+            match super::native_mcp_client::probe_server(&client, &entry)
                 .await
             {
                 Ok(doc) => Some(ok_json(doc)),

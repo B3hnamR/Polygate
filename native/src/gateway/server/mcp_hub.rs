@@ -317,7 +317,9 @@ impl McpHub {
     pub fn server_view(&self, id: &str) -> Option<Value> {
         let g = self.inner.lock().ok()?;
         let srv = g.servers.get(id)?;
-        Some(Self::build_server_view(&g, srv))
+        let mut view = Self::build_server_view(&g, srv);
+        super::mcp_editor::redact(&mut view);
+        Some(view)
     }
 
     pub fn snapshot(&self) -> Value {
@@ -349,15 +351,7 @@ impl McpHub {
         let mut snap = self.snapshot();
         if let Some(arr) = snap.get_mut("servers").and_then(Value::as_array_mut) {
             for s in arr.iter_mut() {
-                for field in ["headers", "env"] {
-                    if let Some(map) = s.get_mut(field).and_then(Value::as_object_mut) {
-                        for (_, v) in map.iter_mut() {
-                            if v.as_str().is_some_and(|x| !x.is_empty()) {
-                                *v = json!("••••••••");
-                            }
-                        }
-                    }
-                }
+                super::mcp_editor::redact(s);
             }
         }
         let mcp = settings.get("mcp");

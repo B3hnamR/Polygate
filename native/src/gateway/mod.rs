@@ -99,6 +99,8 @@ mod mcp_http;
 #[cfg(test)]
 #[path = "server/mcp_http_tests.rs"]
 mod mcp_http_tests;
+#[path = "admin/mcp_editor.rs"]
+mod mcp_editor;
 #[path = "server/mcp_hub.rs"]
 mod mcp_hub;
 #[path = "inference/metering.rs"]

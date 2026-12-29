@@ -6,7 +6,6 @@ use super::account_store;
 use super::admin_crud;
 use super::admin_read;
 use super::dashboard_auth;
-use super::mcp_hub::McpServerEntry;
 use super::native_server::StandaloneState;
 use axum::{
     body::Body,
@@ -102,7 +101,7 @@ pub async fn try_handle(
             state.keys.overlay(&mut raw);
             let mut public = admin_read::public_settings(&raw);
             if let Some(obj) = public.as_object_mut() {
-                obj.entry("enabled").or_insert(json!(true));
+
                 obj.entry("providers").or_insert(json!([]));
                 obj.entry("routes").or_insert(json!([]));
                 obj.entry("keys").or_insert(json!([]));
@@ -609,8 +608,9 @@ pub async fn try_handle(
                 }
                 obj.entry("enabled").or_insert(json!(true));
             }
-            let Ok(entry) = serde_json::from_value::<McpServerEntry>(val) else {
-                return Some(bad_req("invalid_server"));
+            let entry = match super::mcp_editor::prepare(&state.mcp, val) {
+                Ok(v) => v,
+                Err(e) => return Some(bad_req(e)),
             };
             let server_id = entry.id.clone();
             state.mcp.upsert_server(entry);
