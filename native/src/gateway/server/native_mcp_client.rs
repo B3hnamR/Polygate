@@ -32,7 +32,7 @@ async fn send_http_once(
     if let Some(sid) = session_id.filter(|s| !s.is_empty()) {
         req = req.header("mcp-session-id", sid);
     }
-    let resp = req.json(payload).send().await.map_err(|e| e.to_string())?;
+    let resp = req.json(payload).send().await.map_err(|e| e.without_url().to_string())?;
     let next_sid = resp
         .headers()
         .get("mcp-session-id")
@@ -126,6 +126,9 @@ pub(super) async fn checked_rpc(
             }
             Err(err) => return Err(err),
             Ok(None) => return Err("MCP session expired again".into()),
+            Ok(Some((_, doc))) if method == "tools/list" => {
+                return pages::collect(client, url, headers, timeout, sid.as_deref(), doc, recheck).await;
+            }
             Ok(Some((_, doc))) => break doc,
         }
     };
@@ -141,14 +144,23 @@ pub(super) async fn checked_rpc(
         .ok_or_else(|| "Missing MCP result".to_owned())
 }
 
+#[path="mcp_pages.rs"]
+mod pages;
+
 pub async fn sync_http_server_tools(
     client: &reqwest::Client,
     hub: &McpHub,
     server_id: &str,
     url: &str,
 ) -> Result<usize, String> {
-    let (entry, ticket) = hub.begin_refresh(server_id, Some(url))?;
-    let res = http_rpc_with_opts(client, url, &entry.headers, entry.timeout_sec.unwrap_or(30), "tools/list", json!({})).await;
+    let (entry, mut ticket) = hub.begin_refresh(server_id, Some(url))?;
+    let seconds=entry.timeout_sec.unwrap_or(30).clamp(5,600);
+    let load=http_rpc_with_opts(client, url, &entry.headers, seconds, "tools/list", json!({}));
+    let res=tokio::select! {
+        biased;
+        _=ticket.changed()=>return Err("MCP refresh superseded".into()),
+        reply=tokio::time::timeout(Duration::from_secs(seconds),load)=>reply.unwrap_or_else(|_|Err("MCP catalog timed out".into())),
+    };
     match res {
         Ok(result) => {
             let list = result
@@ -244,8 +256,13 @@ pub async fn reconnect_server(
     if let Some(url) = mcp.server_url(id).filter(|u| !u.is_empty()) {
         return sync_http_server_tools(client, mcp, id, &url).await;
     }
-    let (entry, ticket) = mcp.begin_refresh(id, None)?;
-    match stdio_rpc_entry(&entry, "tools/list", json!({})).await {
+    let (entry, mut ticket) = mcp.begin_refresh(id, None)?;
+    let result=tokio::select! {
+        biased;
+        _=ticket.changed()=>return Err("MCP refresh superseded".into()),
+        reply=stdio_rpc_entry(&entry,"tools/list",json!({}))=>reply,
+    };
+    match result {
         Ok(doc) => {
             let specs: Vec<McpToolSpec> = doc
                 .get("tools")

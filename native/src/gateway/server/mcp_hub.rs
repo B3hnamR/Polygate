@@ -84,7 +84,7 @@ pub(super) struct ServerIdentities(BTreeMap<String, std::sync::Weak<McpServerEnt
 
 struct HubInner {
     servers: BTreeMap<String, Arc<McpServerEntry>>,
-    refreshes: BTreeMap<String, Arc<()>>,
+    refreshes: BTreeMap<String, tokio::sync::watch::Sender<()>>,
     tools: BTreeMap<String, Vec<McpToolSpec>>,
     errors: BTreeMap<String, String>,
     sessions: HashMap<String, u64>,
@@ -118,18 +118,18 @@ impl McpHub {
         }
     }
 
-    pub(super) fn begin_refresh(&self, id: &str, url: Option<&str>) -> Result<(Arc<McpServerEntry>, Arc<()>), String> {
+    pub(super) fn begin_refresh(&self, id: &str, url: Option<&str>) -> Result<(Arc<McpServerEntry>, tokio::sync::watch::Receiver<()>), String> {
         let mut g = self.inner.lock().map_err(|_| "MCP hub unavailable")?;
         let server = g.servers.get(id).filter(|s| s.enabled && s.url.as_deref().filter(|v| !v.is_empty()) == url)
             .cloned().ok_or("MCP server changed or disabled")?;
-        let ticket = Arc::new(());
-        g.refreshes.insert(id.to_owned(), ticket.clone());
+        let (owner,ticket) = tokio::sync::watch::channel(());
+        g.refreshes.insert(id.to_owned(), owner);
         Ok((server, ticket))
     }
 
-    pub(super) fn finish_refresh(&self, id: &str, ticket: Arc<()>, result: Result<Vec<McpToolSpec>,String>) -> Result<usize,String> {
+    pub(super) fn finish_refresh(&self, id: &str, ticket: tokio::sync::watch::Receiver<()>, result: Result<Vec<McpToolSpec>,String>) -> Result<usize,String> {
         let mut g = self.inner.lock().map_err(|_| "MCP hub unavailable")?;
-        if !g.refreshes.get(id).is_some_and(|current| Arc::ptr_eq(current, &ticket)) {
+        if !g.refreshes.get(id).is_some_and(|current| current.subscribe().same_channel(&ticket)) {
             return Err("MCP refresh superseded".into());
         }
         g.refreshes.remove(id);
