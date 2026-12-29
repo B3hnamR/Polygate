@@ -562,6 +562,11 @@ tested('ported','full_queue_rejects_global_and_per_key_excess_independently','no
 tested('ported',['every_profile_gets_one_client_key_and_no_old_default_limits','dashboard_defaults_match_admission_and_inference_without_overriding_saved_values'],'no-limit:23')
 tested('ported','legacy_concurrency_defaults_migrate_once_and_keep_explicit_choices','no-limit:27')
 tested('partial','dashboard_defaults_match_admission_and_inference_without_overriding_saved_values','cooldown-default:8 cooldown-default:16')
+tested('ported','explicit_extra_ids_survive_restricted_discovery_without_overwriting_selected_metadata','discovery-selection:23')
+tested('ported','workbuddy_selection_keeps_basic_models_and_requires_opt_in_for_paid_variants','discovery-selection:10')
+tested('partial','qwen_selection_keeps_advertised_windows_and_ignores_duplicate_choices','discovery-selection:17')
+tested('ported','compatible_pages_distinguish_next_and_previous_links_without_following_them','compatible-page:18')
+tested('ported','dashboard_default_key_changes_only_on_explicit_selection','provider-models:72')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
@@ -587,6 +592,9 @@ if (!readFileSync(relayTemplates,'utf8').trim()) throw Error('Missing relay fixt
 for (const line of [352,361,375]) decisions.set('network-regressions:'+line,['ported',relayTemplates+' (offline Node VM with simulated Bun fetch)'])
 
 const retiredAdapters=new Map([
+  ['compatible-page:7','Injected packed UTF-8 start and end offsets in the retired TS decoder. compatible_page::read now parses serde_json values directly.'],
+  ['deepai-native-reply:24','Injected zero length returned to the retired JS converter. No JS caller or foreign output buffer remains.'],
+  ['provider-messages:23','Invalid DLL frame injected into the retired JS ReadableStream converter. Native cancellation is tested separately.'],
   ['freebuff-native-session:29','Injected invalid DLL delay reply to a removed session adapter. Native session::project bounds queue delays directly.'],
   ['freebuff-native-stream:26','Duplicate slot array injected into the deleted JS DLL reader. Native Events owns its own slot array.'],
   ['freebuff-native-economy:14','The JS adapter filtered DLL inputs and rejected an injected account mutation. No JS account object crosses a DLL boundary.'],
