@@ -57,10 +57,16 @@ fn pool_for<'a>(
     }
 }
 
-fn filter_events(
-    state: &StandaloneState,
-    query: &str,
-) -> (Vec<Value>, Vec<super::native_diagnostics::LogEvent>, Value, Vec<Value>, usize, usize) {
+struct EventPage {
+    entries: Vec<Value>,
+    events: Vec<super::native_diagnostics::LogEvent>,
+    levels: Value,
+    sources: Vec<Value>,
+    limit: usize,
+    live: bool,
+}
+
+fn filter_events(state: &StandaloneState, query: &str) -> EventPage {
     let param = |key: &str| {
         query.split('&').find_map(|kv| {
             let (k, v) = kv.split_once('=')?;
@@ -151,23 +157,29 @@ fn filter_events(
         }));
         filtered_events.push(e.clone());
     }
-    let total = entries.len();
     let sources: Vec<Value> = source_counts
         .into_iter()
         .map(|(source, count)| json!({ "source": source, "count": count }))
         .collect();
-    (entries, filtered_events, Value::Object(levels), sources, total, limit)
+    EventPage { entries, events: filtered_events, levels: Value::Object(levels), sources, limit, live: after_id.is_some() }
 }
 
 pub fn events_json(state: &StandaloneState, query: &str) -> Response {
-    let (mut entries, mut filtered_events, levels, sources, total, limit) =
-        filter_events(state, query);
+    let EventPage { mut entries, mut events, levels, sources, limit, live } = filter_events(state, query);
+    let total = entries.len();
     let more = total > limit;
-    entries.truncate(limit);
-    filtered_events.truncate(limit);
+    // A live poll advances to the first returned ID. Page from the oldest
+    // unseen entry so a burst larger than the limit cannot skip the middle.
+    if live && more {
+        entries.drain(..total - limit);
+        events.drain(..total - limit);
+    } else {
+        entries.truncate(limit);
+        events.truncate(limit);
+    }
     ok_json(json!({
         "entries": entries,
-        "events": filtered_events,
+        "events": events,
         "more": more,
         "levels": levels,
         "sources": sources,
@@ -177,7 +189,7 @@ pub fn events_json(state: &StandaloneState, query: &str) -> Response {
 
 pub fn events_export_response(state: &StandaloneState, query: &str) -> Response {
     let is_txt = query.split('&').any(|kv| kv == "format=txt");
-    let (mut entries, _, _, _, _, _) = filter_events(state, query);
+    let mut entries = filter_events(state, query).entries;
     entries.reverse();
     let stamp = now_ms();
     let mut resp = if is_txt {

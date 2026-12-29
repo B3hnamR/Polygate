@@ -193,3 +193,24 @@ async fn analytics_markers_never_grant_admin_access() {
         assert_eq!(reply.status(), 401, "{path}");
     }
 }
+
+#[tokio::test]
+async fn live_log_cursor_drains_bursts_without_skipping_unread_rows() {
+    let f = fixture().await;
+    f.state.events.clear();
+    for i in 0..6 {
+        f.state.events.record("batch", format!("burst {i}"), 200);
+    }
+    let mut after = 0;
+    for newest in [1, 3, 5] {
+        let data = page(&f, &format!("after={after}&limit=2")).await;
+        assert_eq!(data["more"], newest != 5);
+        for i in 0..2 {
+            let expected = format!("burst {}", newest - i);
+            assert_eq!(data["entries"][i]["message"], expected);
+            assert_eq!(data["events"][i]["message"], expected);
+        }
+        after = data["entries"][0]["id"].as_u64().unwrap();
+    }
+    assert_eq!(page(&f, &format!("after={after}")).await["total"], 0);
+}
