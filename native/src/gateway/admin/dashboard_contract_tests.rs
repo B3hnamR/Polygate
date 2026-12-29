@@ -508,3 +508,52 @@ async fn rejected_settings_are_atomic_and_accepted_limits_resize_admission() {
     }
     assert_eq!(f.state.keys.counts(), (6, 0));
 }
+
+#[tokio::test]
+async fn dashboard_default_key_changes_only_on_explicit_selection() {
+    let f = fixture().await;
+    let edit = |suffix: &str, body: Value| {
+        f.client
+            .post(format!("{}/admin/keys{suffix}", f.base))
+            .bearer_auth("synthetic")
+            .json(&body)
+            .send()
+    };
+    let default = || crate::storage::load_settings(&f.state_dir).unwrap()["defaultKeyId"].clone();
+    let first = edit(
+        "",
+        json!({"name":"Editor","models":["oa/text"],"rpm":30,"default":true}),
+    )
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json::<Value>()
+    .await
+    .unwrap();
+    let key = &first["key"];
+    assert_eq!(key["models"], json!(["oa/text"]));
+    assert_eq!(key["rpm"], 30);
+    assert!(key["id"].is_string());
+    assert_eq!(default(), key["id"]);
+    let second = edit("", json!({"name":"Terminal"}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(default(), key["id"]);
+    let id = &second["key"]["id"];
+    assert!(id.is_string());
+    assert_ne!(*id, key["id"]);
+    assert_eq!(
+        edit("/update", json!({"id":id,"default":true}))
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(default(), *id);
+}
