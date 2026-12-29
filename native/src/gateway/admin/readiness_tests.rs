@@ -1,0 +1,299 @@
+use super::{
+    model_registry::{ModelRecord, ModelState},
+    native_protocol_tests::fixture,
+    native_readiness::evaluate,
+};
+use serde_json::{Value, json};
+fn config() -> Value {
+    json!({"enabled":true,"providers":[{"id":"p","name":"readiness-regression","kind":"openai","enabled":true}],
+"keys":[{"id":"ok","enabled":true,"value":"synthetic"}],"routeId":"direct","routes":[{"id":"direct","kind":"direct","enabled":true}]})
+}
+fn model(id: &str) -> ModelRecord {
+    let (provider, up) = id.split_once('/').unwrap();
+    ModelRecord {
+        id: id.into(),
+        provider_id: provider.into(),
+        upstream_id: up.into(),
+        state: ModelState::Available,
+        tools: false,
+        ..Default::default()
+    }
+}
+fn report(s: &Value) -> Value {
+    evaluate(s, &[model("p/first"), model("p/later")], 100, false, vec![])
+}
+fn item<'a>(r: &'a Value, id: &str) -> Option<&'a Value> {
+    r["checklist"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == id)
+}
+
+#[test]
+fn readiness_intersects_model_routes_with_active_key_grants() {
+    let mut s = config();
+    assert_eq!(report(&s)["checklist"], json!([]));
+    s["keys"][0]["models"] = json!(["missing/model"]);
+    let blocked = report(&s);
+    assert_eq!(blocked["state"], "attention");
+    assert_eq!(blocked["issues"][0]["code"], "no_allowed_model");
+    assert_eq!(blocked["issues"][0]["page"], "Settings");
+    assert!(
+        blocked["issues"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("allow-lists")
+    );
+    s["keys"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"second","value":"key","models":["p/first"]}));
+    assert_eq!(report(&s)["ready"], true);
+    s["rotate"] = json!(true);
+    s["routeId"] = json!("only");
+    s["routes"] = json!([{"id":"only","kind":"proxy","url":"http://127.0.0.1:8080","enabled":true,"models":["p/later"]}]);
+    let blocked = report(&s);
+    assert_eq!(blocked["issues"][0]["code"], "no_route", "{blocked}");
+    assert!(
+        blocked["issues"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("All configured routes are unavailable")
+    );
+    s["keys"][1]["models"] = json!(["p/later"]);
+    assert_eq!(report(&s)["ready"], true);
+    s["keys"][1]["models"] = json!([]);
+    assert_eq!(report(&s)["issues"], json!([]));
+}
+#[test]
+fn disabled_expired_and_spent_keys_do_not_supply_grants() {
+    let mut s = config();
+    s["keys"] = json!([{"id":"off","enabled":false,"value":"a"},{"id":"spent","value":"b","budget":10,"used":10},{"id":"expired","value":"c","expiresAt":1},{"id":"limited","value":"d","models":["unknown"]}]);
+    let r = report(&s);
+    assert_eq!(r["issues"][0]["code"], "no_allowed_model");
+    assert!(item(&r, "key:off").is_none());
+    assert!(item(&r, "key:expired").is_some());
+    assert!(
+        item(&r, "key:spent").unwrap()["title"]
+            .as_str()
+            .unwrap()
+            .contains("used up its token budget")
+    );
+    s["keys"][3]["models"] = json!([]);
+    assert_eq!(report(&s)["ready"], true);
+    s["keys"][3]["enabled"] = json!(false);
+    let r = report(&s);
+    let warning = item(&r, "no_key").unwrap();
+    assert_eq!(warning["severity"], "blocking");
+    assert_eq!(warning["page"], "Settings");
+    assert_eq!(warning["title"], "No client key can be used");
+}
+#[test]
+fn readiness_matches_qualified_and_upstream_grants_without_suffix_collisions() {
+    let mut s = config();
+    let models = [model("p/vendor/model")];
+    for (name, allowed) in [
+        ("other/vendor/model", false),
+        ("model", false),
+        ("vendor/model", true),
+        ("p/vendor/model", true),
+    ] {
+        s["keys"][0]["models"] = json!([name]);
+        s["keys"][0]["modelGrantKinds"] = json!({"vendor/model":"upstream"});
+        assert_eq!(
+            evaluate(&s, &models, 100, false, vec![])["ready"],
+            allowed,
+            "{name}"
+        );
+    }
+    s["providers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"q","enabled":true,"kind":"openai"}));
+    let mut first = model("p/vendor/model");
+    first.state = ModelState::Unavailable;
+    let pair = [first, model("q/p/vendor/model")];
+    assert_eq!(
+        evaluate(&s, &pair, 100, false, vec![])["issues"][0]["code"],
+        "no_allowed_model"
+    );
+    s["keys"][0]["models"] = json!(["q/p/vendor/model"]);
+    assert_eq!(evaluate(&s, &pair, 100, false, vec![])["ready"], true);
+}
+#[test]
+fn paused_and_warming_diagnostics_and_stable_provider_warnings() {
+    let mut s = config();
+    assert_eq!(
+        evaluate(&s, &[], 100, false, vec![])["issues"][0]["code"],
+        "no_models"
+    );
+    assert_eq!(evaluate(&s, &[], 100, true, vec![])["issues"], json!([]));
+    let mut no_keys = s.clone();
+    no_keys["keys"] = json!([]);
+    let issues = report(&no_keys)["issues"].clone();
+    assert_eq!(issues.as_array().unwrap().len(), 1);
+    assert_eq!(issues[0]["code"], "no_key");
+    no_keys["routes"] = json!([]);
+    assert_eq!(report(&no_keys)["issues"][1]["code"], "no_route");
+    let mut m = model("p/first");
+    m.cooldown_until = 200.;
+    assert_eq!(
+        evaluate(&s, &[m], 100, false, vec![])["issues"][0]["code"],
+        "models_resting"
+    );
+    s["providers"][0]["routes"] = json!({"ids":["direct"],"paused":["direct"]});
+    let r = report(&s);
+    assert_eq!(r["issues"][0]["code"], "no_route");
+    assert!(
+        r["issues"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Every route of readiness-regression is paused")
+    );
+    assert_eq!(s["providers"][0]["routes"]["paused"], json!(["direct"]));
+    s["providers"][0]["routes"] = json!({"ids":["gone"]});
+    s["routes"][0]["enabled"] = json!(false);
+    let r = report(&s);
+    assert_eq!(r, report(&s));
+    assert_eq!(r["checklist"][0]["severity"], "blocking");
+    let missing = item(&r, "missing:p").unwrap();
+    assert_eq!(missing["page"], "Providers");
+    assert_eq!(missing["severity"], "warning");
+    for i in r["checklist"].as_array().unwrap() {
+        let endpoint = i["fix"]["endpoint"].as_str().unwrap_or("");
+        assert!(!endpoint.contains("toggle") && !endpoint.contains("enable"));
+    }
+    assert_eq!(s["routes"][0]["enabled"], false);
+    s["keys"] = json!([]);
+    assert_eq!(report(&s)["issues"].as_array().unwrap().len(), 2);
+    s["enabled"] = json!(false);
+    assert_eq!(report(&s)["state"], "paused");
+    assert_eq!(report(&s)["issues"], json!([]));
+    s["enabled"] = json!(true);
+    s["providers"] = json!([]);
+    assert_eq!(report(&s)["issues"][0]["code"], "no_provider");
+}
+#[test]
+fn checklist_limits_warp_to_assigned_routes_and_offers_resume() {
+    let mut s = config();
+    s["routes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"warp","id":"warp","enabled":true,"connected":false}));
+    assert!(item(&report(&s), "warp_down").is_none());
+    s["providers"][0]["routes"] = json!({"ids":["warp","direct"]});
+    assert_eq!(
+        item(&report(&s), "warp_down").unwrap()["fix"]["endpoint"],
+        "/admin/warp/connect"
+    );
+    s["warp"] = json!({"engine":"disabled"});
+    assert!(item(&report(&s), "warp_down").is_none());
+    s["providers"][0]["routes"] = json!({"ids":["direct"]});
+    s["routes"][0]["cooldownUntil"] = json!(120000);
+    let r = report(&s);
+    assert_eq!(r["issues"][0]["code"], "no_route");
+    let fix = &item(&r, "rest:direct").unwrap()["fix"];
+    assert_eq!(fix["endpoint"], "/admin/routes/resume");
+    assert_eq!(fix["body"]["id"], "direct");
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("vault.key"), [48u8; 32]).unwrap();
+    crate::storage::save_settings(root, s).unwrap();
+    assert_eq!(
+        super::route_edit::save(root, "/admin/routes/resume", &fix["body"]).status(),
+        200
+    );
+    let recovered = report(&crate::storage::load_settings(root).unwrap());
+    assert!(item(&recovered, "rest:direct").is_none());
+    assert_eq!(recovered["ready"], true);
+}
+#[tokio::test]
+async fn acknowledgement_derives_current_warning_text_and_refuses_blockers() {
+    let f = fixture().await;
+    let root = &f.state.backend.state_dir;
+    let saved = || crate::storage::load_settings(root).unwrap();
+    let provider = json!({"id":"oa","name":"OpenAI","enabled":true});
+    let refresh = |msg: &str| {
+        f.state
+            .models
+            .record_catalog(std::slice::from_ref(&provider), &[format!("oa: {msg}")])
+    };
+    let current = || {
+        let s = saved();
+        evaluate(
+            &s,
+            &f.state.models.all(),
+            100,
+            false,
+            f.state.models.catalog_issues(&s),
+        )
+    };
+    let ack = |doc: Value| {
+        super::admin_write::handle_checklist_ack(&f.state, doc.to_string().as_bytes()).status()
+    };
+    refresh("HTTP 503");
+    assert_eq!(
+        item(&current(), "catalog:oa").unwrap()["fix"]["endpoint"],
+        "/admin/discover"
+    );
+    assert_eq!(ack(json!({"id":"catalog:oa","detail":"forged"})), 200);
+    refresh("HTTP 503");
+    assert!(item(&current(), "catalog:oa").is_none());
+    assert_eq!(current()["acknowledged"], 1);
+    refresh("HTTP 502");
+    assert!(item(&current(), "catalog:oa").is_some());
+    assert_eq!(current()["acknowledged"], 0);
+    assert_eq!(ack(json!({"id":"catalog:oa"})), 200);
+    assert_eq!(ack(json!({"clear":true})), 200);
+    assert!(item(&current(), "catalog:oa").is_some());
+    assert_eq!(ack(json!({"id":"unknown"})), 404);
+    f.state.models.record_catalog(&[provider], &[]);
+    assert!(item(&current(), "catalog:oa").is_none());
+    let mut s = saved();
+    s["providers"] = json!([]);
+    crate::storage::save_settings(root, s).unwrap();
+    assert_eq!(ack(json!({"id":"no_provider"})), 400);
+    assert!(item(&current(), "no_provider").is_some());
+}
+
+#[test]
+fn readiness_previews_never_take_a_global_or_provider_turn() {
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    let mut s = config();
+    s["strategy"] = json!("round_robin");
+    s["rotate"] = json!(true);
+    s["routeId"] = json!("a");
+    s["routes"] = json!([{"id":"a","kind":"proxy","enabled":true,"url":"http://127.0.0.1:8001"},{"id":"b","kind":"proxy","enabled":true,"url":"http://127.0.0.1:8002"}]);
+    s["providers"][0]["id"] = json!("preview-ready");
+    let models = [model("preview-ready/m")];
+    for pinned in [false, true] {
+        if pinned {
+            s["providers"][0]["routes"] = json!({"ids":["a","b"],"spread":true});
+        }
+        let before = s.clone();
+        let next = |peek| {
+            super::native_route_plan::plan(
+                &s,
+                &s["providers"][0],
+                "openai",
+                100,
+                &cursor,
+                &models[0].id,
+                peek,
+            )
+            .unwrap()[0]
+                .clone()
+        };
+        let expected = next(true);
+        for _ in 0..3 {
+            assert_eq!(
+                super::native_readiness::evaluate_at(&s, &models, 100, false, vec![], &cursor)["ready"],
+                true
+            );
+        }
+        assert_eq!(s, before);
+        assert_eq!(next(false), expected);
+        assert_ne!(next(true), expected);
+    }
+}

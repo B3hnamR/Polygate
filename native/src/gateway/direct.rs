@@ -180,7 +180,8 @@ pub(super) fn is_direct_post(
 }
 
 #[allow(dead_code)]
-pub(super) async fn handle_post(backend: &Backend, path: &str, body: Body) -> Response {
+pub(super) async fn handle_post(state: &super::native_server::StandaloneState, path: &str, body: Body) -> Response {
+    let backend = &state.backend;
     let limit = if path == "/admin/backup/restore" {
         16 * 1024 * 1024
     } else {
@@ -194,7 +195,7 @@ pub(super) async fn handle_post(backend: &Backend, path: &str, body: Body) -> Re
     };
     match path {
         "/admin/settings" => super::admin_write::handle_settings(backend, &bytes),
-        "/admin/checklist/ack" => super::admin_write::handle_checklist_ack(backend, &bytes),
+        "/admin/checklist/ack" => super::admin_write::handle_checklist_ack(state, &bytes),
         "/admin/backup/export" => super::admin_write::handle_backup_export(backend, &bytes),
         "/admin/backup/restore" => super::admin_write::handle_backup_restore(backend, &bytes, true),
         _ => json_response(

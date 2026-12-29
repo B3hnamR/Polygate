@@ -209,7 +209,8 @@ pub(super) fn handle_settings(backend: &Backend, raw: &[u8]) -> Response {
     super::direct::json_response(StatusCode::OK, json!({ "ok": true }))
 }
 
-pub(super) fn handle_checklist_ack(backend: &Backend, raw: &[u8]) -> Response {
+pub(super) fn handle_checklist_ack(state: &super::native_server::StandaloneState, raw: &[u8]) -> Response {
+    let backend = &state.backend;
     let body = match parse_body(raw) {
         Ok(b) => b,
         Err(resp) => return resp,
@@ -217,13 +218,23 @@ pub(super) fn handle_checklist_ack(backend: &Backend, raw: &[u8]) -> Response {
     let Some(mut settings) = crate::storage::load_settings(&backend.state_dir) else {
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Settings unavailable");
     };
+    let mut snapshot = settings.clone();
+    state.keys.overlay(&mut snapshot);
     let Some(target) = settings.as_object_mut() else {
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, "Corrupt settings");
     };
     if body.get("clear").and_then(Value::as_bool) == Some(true) {
         target.remove("checklistAck");
     } else if let Some(id) = body.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        let detail = body.get("detail").and_then(Value::as_str).unwrap_or("");
+        let report = super::native_readiness::evaluate(&snapshot, &state.models.all(), now_ms(),
+            state.backend.started.elapsed().as_secs() < 30, state.models.catalog_issues(&snapshot));
+        let Some(item) = report["checklist"].as_array().and_then(|items| items.iter().find(|i| i["id"] == id)) else {
+            return error_response(StatusCode::NOT_FOUND, "Unknown checklist item");
+        };
+        if item["severity"] != "warning" {
+            return error_response(StatusCode::BAD_REQUEST, "Only warnings can be dismissed");
+        }
+        let detail = item["detail"].as_str().unwrap_or_default();
         let ack = target
             .entry("checklistAck")
             .or_insert_with(|| Value::Object(Map::new()));
@@ -460,10 +471,7 @@ mod tests {
         let exp_json = body_json(exported).await;
         let content = exp_json["content"].as_str().unwrap().to_owned();
 
-        let ack = handle_checklist_ack(&backend, br#"{"id":"no_model","detail":"none"}"#);
-        assert_eq!(ack.status(), StatusCode::OK);
-        let ack_clear = handle_checklist_ack(&backend, br#"{"clear":true}"#);
-        assert_eq!(ack_clear.status(), StatusCode::OK);
+        // Checklist acknowledgement needs a live model registry. See readiness_tests.
 
         let restore_req =
             serde_json::to_vec(&json!({ "content": content, "passphrase": "strong-passphrase" }))

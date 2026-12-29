@@ -244,7 +244,7 @@ async fn serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow(
             .await
             .unwrap()
             .status(),
-        200
+        404
     );
 
     let gen_prov: Value = client

@@ -174,13 +174,7 @@ pub async fn try_handle(
                     .unwrap_or(0);
             let report=super::native_readiness::evaluate(&raw,&models_list,now,state.backend.started.elapsed().as_secs()<30,state.models.catalog_issues(&raw));
             let issues=&report["issues"];
-            let ready_state = if !enabled {
-                "paused"
-            } else if issues.as_array().is_some_and(|a|!a.is_empty()) {
-                "attention"
-            } else if report["starting"]==true { "starting" } else {
-                "ready"
-            };
+            let ready_state = &report["state"];
             let logs = state.metrics.recent_logs(100);
             let stats = state.metrics.stats_summary();
             let (active,waiting)=state.keys.counts();

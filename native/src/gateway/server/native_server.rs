@@ -666,7 +666,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request, target: super::das
                 return admin_write::handle_backup_export(&state.backend, &bytes);
             }
         } else {
-            super::direct::handle_post(&state.backend, &path, body).await
+            super::direct::handle_post(&state, &path, body).await
         };
         if path == "/admin/backup/restore" && !response.status().is_success() {
             return response;

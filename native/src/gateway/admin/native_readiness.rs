@@ -35,13 +35,24 @@ pub fn evaluate(
     warming: bool,
     catalog: Vec<Value>,
 ) -> Value {
+    evaluate_at(s, models, now, warming, catalog, &super::native_route_plan::SPREAD_CURSOR)
+}
+
+pub(super) fn evaluate_at(
+    s: &Value,
+    models: &[ModelRecord],
+    now: u64,
+    warming: bool,
+    catalog: Vec<Value>,
+    cursor: &std::sync::atomic::AtomicUsize,
+) -> Value {
     let providers: Vec<_> = rows(&s["providers"])
         .iter()
         .filter(|p| p["enabled"] == true)
         .collect();
     let known: Vec<_> = models
         .iter()
-        .filter(|m| m.state != ModelState::Unavailable)
+        .filter(|m| m.state != ModelState::Unavailable && providers.iter().any(|p| p["id"] == m.provider_id))
         .collect();
     let usable: Vec<_> = known
         .iter()
@@ -53,12 +64,13 @@ pub fn evaluate(
     let mut good = Vec::new();
     let mut problems = Vec::new();
     for k in &keys {
-        let reason = if k["enabled"] == false || k["value"].as_str().is_none_or(str::is_empty) {
+        if k["enabled"] == false { continue; }
+        let reason = if k["value"].as_str().is_none_or(str::is_empty) {
             "is disabled"
         } else if (1..=now).contains(&whole(&k["expiresAt"])) {
             "has expired"
         } else if whole(&k["budget"]) > 0 && whole(&k["used"]) >= whole(&k["budget"]) {
-            "has used its budget"
+            "has used up its token budget"
         } else {
             good.push(ClientKey::read(k));
             continue;
@@ -77,29 +89,37 @@ pub fn evaluate(
             missing.push(json!({"provider_id":p["id"],"provider_name":p["name"].as_str().unwrap_or("Provider")}));
         }
         for m in usable.iter().filter(|m| {
-            p["id"] == m.provider_id && good.iter().any(|k| k.may_use(&m.id, &m.upstream_id))
+            p["id"] == m.provider_id && (good.is_empty() || good.iter().any(|k| k.may_use(&m.id, &m.upstream_id)))
         }) {
             if routed {
                 break;
             }
             allowed = true;
+            if rows(&s["routes"]).is_empty() {
+                reason = "No route is configured.".into();
+                break;
+            }
             match super::native_route_plan::plan(
                 s,
                 p,
                 p["kind"].as_str().unwrap_or_default(),
                 now,
-                &super::native_route_plan::SPREAD_CURSOR,
+                cursor,
                 &m.id,
                 true,
             ) {
                 Ok(ids) => routed |= !ids.is_empty(),
+                Err(e) if e.starts_with("No eligible route in the rotation") => reason = format!("All configured routes are unavailable. {e}"),
                 Err(e) => reason = e,
             }
         }
     }
     let until = |v: &Value| Some(whole(v)).filter(|&n| n > now).map(label);
+    let uses_warp = s["warp"]["engine"] != "disabled"
+        && (s["routeId"] == "warp" || s["rotate"] == true || providers.iter().any(|p|
+            p["routeId"] == "warp" || rows(&p["routes"]["ids"]).iter().any(|id| id == "warp")));
     let routes:Vec<_>=rows(&s["routes"]).iter().filter(|r|r["enabled"]!=false).map(|r|json!({
- "id":r["id"].as_str().unwrap_or_default(),"name":r["name"].as_str().unwrap_or("Route"),"warp_down":r["kind"]=="warp"&&r["connected"]==false,
+ "id":r["id"].as_str().unwrap_or_default(),"name":r["name"].as_str().unwrap_or("Route"),"warp_down":r["kind"]=="warp" && uses_warp && !r["connected"].as_bool().unwrap_or_else(super::native_warp::is_running),
  "rest_until_label":until(&r["cooldownUntil"]),"reset_until_label":until(&r["exhaustedUntil"])
  })).collect();
     let starting = warming && known.is_empty();
@@ -119,10 +139,12 @@ pub fn evaluate(
         .collect();
     let issues: Vec<_> = visible
         .iter()
+        .filter(|i| s["enabled"] != false || i["id"] == "no_provider")
         .filter(|i| i["severity"] == "blocking")
         .map(|i| json!({"code":i["id"],"message":i["detail"],"page":i["page"]}))
         .collect();
-    json!({"issues":issues,"checklist":visible,"acknowledged":items.len()-visible.len(),"starting":starting})
+    let state = if s["enabled"] == false { "paused" } else if !issues.is_empty() { "attention" } else if starting { "starting" } else { "ready" };
+    json!({"state":state,"ready":state=="ready","issues":issues,"checklist":visible,"acknowledged":items.len()-visible.len(),"starting":starting})
 }
 #[test]
 fn readiness_warns_for_expired_keys_and_cloudflare() {

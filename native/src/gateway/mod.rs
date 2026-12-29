@@ -125,6 +125,9 @@ mod native_ui_dispatch;
 mod checklist_policy;
 #[path = "admin/native_readiness.rs"]
 mod native_readiness;
+#[cfg(test)]
+#[path = "admin/readiness_tests.rs"]
+mod readiness_tests;
 #[path = "../providers/freebuff/gateway/native_workspace.rs"]
 mod native_workspace;
 #[path = "admin/native_updates.rs"]
