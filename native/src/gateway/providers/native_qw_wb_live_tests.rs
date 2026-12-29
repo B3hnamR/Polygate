@@ -376,3 +376,27 @@ fn qwen_explicit_quota_is_authoritative_and_projection_excludes_identity() {
     assert_eq!(fresh["history"][0]["delta"], -5.0);
     assert!(!json!(fresh).to_string().contains("private"));
 }
+
+#[test]
+fn workbuddy_package_totals_are_atomic_in_both_regions() {
+    use super::native_qw_wb_hubs::{apply_credit_update, project_buddy_balance as read};
+    let mut acct = serde_json::Map::new();
+    acct.insert("credits".into(), json!(5));
+    let item = json!({"CycleRemainCapacity":"2.25","CycleTotalCapacity":10,"token":"private","AccountId":"secret"});
+    let (left, total) = read(&json!({"Packages":[item]}), "global").unwrap();
+    assert_eq!((left, total), (2.25, Some(10.0)));
+    apply_credit_update(&mut acct, left, total);
+    assert_eq!(acct["history"][0]["delta"], -2.75);
+    assert!(!json!(acct).to_string().contains("private"));
+    let cn = json!({"Response":{"Data":{"Accounts":[{"CapacitySize":10,"CapacityRemain":2}]}}});
+    let (left, total) = read(&cn, "cn").unwrap();
+    assert_eq!((left,total), (2.0,Some(10.0)));
+    apply_credit_update(&mut acct, left, total);
+    apply_credit_update(&mut acct, left, total);
+    assert_eq!(acct["history"].as_array().unwrap().len(),2);
+    assert_eq!(read(&json!({"Packages":[{"CycleCapacitySize":8,"CycleCapacityRemain":1,"CapacitySize":20,"CapacityRemain":9}]}),"cn").unwrap(), (1.0,Some(8.0)));
+    for rows in [json!([]), json!([{}]), json!([item,{}]), json!([{"CycleRemainCapacity":0}]),
+        json!([{"CycleRemainCapacity":1e308,"CycleTotalCapacity":1e308},{"CycleRemainCapacity":1e308,"CycleTotalCapacity":1e308}])] {
+        assert!(read(&json!({"Packages":rows}),"global").is_err());
+    }
+}

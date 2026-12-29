@@ -817,7 +817,10 @@ pub(super) async fn fetch_wb_balance(
             msg.to_owned()
         });
     }
-    let data = doc.get("data").unwrap_or(&doc);
+    project_buddy_balance(doc.get("data").unwrap_or(&doc), site)
+}
+
+pub(super) fn project_buddy_balance(data: &Value, site: &str) -> Result<(f64, Option<f64>), String> {
     let rem = data
         .get("CycleRemainCapacity")
         .or_else(|| data.get("remaining"))
@@ -850,45 +853,32 @@ pub(super) async fn fetch_wb_balance(
         let is_cn = site == "cn";
         let mut r_sum = 0.0;
         let mut t_sum = 0.0;
-        let mut any = false;
         for p in pkgs {
-            if is_cn {
-                let cycle_size = parse_json_f64(p.get("CycleCapacitySize"));
-                let cycle_rem = parse_json_f64(p.get("CycleCapacityRemain"));
-                let use_base = !cycle_size.is_some_and(|c| c > 0.0);
-                let limit = if use_base {
-                    parse_json_f64(p.get("CapacitySize"))
+            let (left, limit) = if is_cn {
+                let cycle = parse_json_f64(p.get("CycleCapacitySize"));
+                if cycle.is_some_and(|size| size > 0.0) {
+                    (parse_json_f64(p.get("CycleCapacityRemain")), cycle)
                 } else {
-                    cycle_size
-                };
-                let left = if use_base {
-                    parse_json_f64(p.get("CapacityRemain"))
-                } else {
-                    cycle_rem
-                };
-                if let (Some(l), Some(r)) = (limit, left) {
-                    t_sum += l;
-                    r_sum += r;
-                    any = true;
+                    (parse_json_f64(p.get("CapacityRemain")), parse_json_f64(p.get("CapacitySize")))
                 }
             } else {
-                let rv = parse_json_f64(p.get("CycleRemainCapacity"))
+                let left = parse_json_f64(p.get("CycleRemainCapacity"))
                     .or_else(|| parse_json_f64(p.get("Remain")))
                     .or_else(|| parse_json_f64(p.get("remaining")));
-                let tv = parse_json_f64(p.get("CycleTotalCapacity"))
+                let limit = parse_json_f64(p.get("CycleTotalCapacity"))
                     .or_else(|| parse_json_f64(p.get("Total")))
                     .or_else(|| parse_json_f64(p.get("total")));
-                if let Some(v) = rv {
-                    r_sum += v;
-                    any = true;
-                }
-                if let Some(v) = tv {
-                    t_sum += v;
-                }
+                (left, limit)
+            };
+            // Partial sums could incorrectly exhaust an account and corrupt its history.
+            r_sum += left.ok_or("Incomplete WorkBuddy balance.")?;
+            t_sum += limit.ok_or("Incomplete WorkBuddy balance.")?;
+            if !r_sum.is_finite() || !t_sum.is_finite() {
+                return Err("Invalid WorkBuddy balance.".into());
             }
         }
-        if any {
-            return Ok((r_sum, (t_sum > 0.0).then_some(t_sum)));
+        if !pkgs.is_empty() {
+            return Ok((r_sum, Some(t_sum)));
         }
     }
     Err("No balance reported by WorkBuddy.".to_owned())
