@@ -578,3 +578,5 @@ include!("relay_policy_cases.rs");
 include!("vpn_probe_cases.rs");
 
 include!("relay_outage_cases.rs");
+
+include!("vpn_selection_cases.rs");
