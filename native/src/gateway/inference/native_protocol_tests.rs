@@ -41,6 +41,10 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
     let body: Value = serde_json::from_slice(&plain).unwrap();
     seen.lock().unwrap().push(body.clone());
     assert_eq!(body["stream"], true);
+    if body["messages"][0]["content"] == "retry-auth-fixture" {
+        assert_eq!(headers[header::AUTHORIZATION], "Bearer synthetic-retry");
+        assert_eq!(body["model"], "reduce");
+    }
     let usage =
         json!({"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":6,"total_tokens":17}});
     if body["model"] == "text" && let Some(scenario) = body["messages"][0]["content"].as_str().and_then(|v| v.strip_prefix("meter/")) {

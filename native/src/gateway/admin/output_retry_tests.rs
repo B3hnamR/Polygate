@@ -177,3 +177,31 @@ async fn known_ceiling_clamps_all_aliases_and_converted_responses() {
     }
     assert_eq!(f.call_count(), 2);
 }
+
+#[tokio::test]
+async fn authenticated_retry_keeps_upstream_streaming_and_bills_each_dispatch() {
+    let f = setup("openai", 20000).await;
+    crate::storage::update_settings(&f.state_dir, |s| {
+        s["providers"][0]["apiKey"] = json!("synthetic-retry");
+        Ok::<_, ()>(())
+    }).unwrap().unwrap();
+    let mut body = ask(false);
+    body["messages"][0]["content"] = json!("retry-auth-fixture");
+    body["stream"] = json!(false);
+    let (status, result) = f.send(CHAT, body.clone()).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(saved(&f)["used"], 62 + 17);
+    let sent = f.requests();
+    assert_eq!(sent.len(), 2);
+    for (wire, limit) in sent.iter().zip([9000, 8192]) {
+        assert_eq!(wire["messages"], body["messages"]);
+        assert_eq!(wire["model"], "reduce");
+        assert_eq!(wire["max_tokens"], limit);
+        assert_eq!(wire["stream"], true);
+    }
+    let (status, result) = f.send(CHAT, body).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(f.call_count(), 3);
+    assert_eq!(f.last()["max_tokens"], 8192);
+    assert_eq!(saved(&f)["used"], 62 + 2 * 17);
+}
