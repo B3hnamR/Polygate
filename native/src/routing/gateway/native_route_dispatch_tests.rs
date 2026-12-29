@@ -580,3 +580,30 @@ include!("vpn_probe_cases.rs");
 include!("relay_outage_cases.rs");
 
 include!("vpn_selection_cases.rs");
+
+#[tokio::test]
+async fn disconnected_manual_routes_refuse_dispatch_and_dashboard_checks_by_name() {
+    let _guard = VPN_TEST_LOCK.lock().await;
+    super::native_psiphon::clear_test_instances();
+    native_surfshark::clear_test_instances();
+    for (id, name) in [("psiphon","Psiphon"), ("surfshark","Surfshark")] {
+        let settings = json!({
+            "providers":[{"id":"local","kind":"openai","enabled":true,"baseUrl":"http://127.0.0.1:1/v1"}],
+            "routeId":id,
+            "routes":[{"id":id,"kind":"proxy","name":name,"url":format!("{id}://local"),"enabled":true}]
+        });
+        let (state, _dir) = make_test_state(settings.clone()).await;
+        let result = super::native_exit_resolver::resolve_scoped_exit(
+            &settings, Some(id), &state.proxies, now_ms(), ExitScope::Other);
+        let reason = result.err().expect("a disconnected route must not use Direct");
+        assert!(reason.contains(id) && reason.contains("not connected"), "{reason}");
+        let (code, report) = tokio::time::timeout(
+            Duration::from_secs(2),
+            super::native_route_test::handle(&state, &json!({"id":id,"providerId":"local"})),
+        ).await.unwrap();
+        assert_eq!(code, StatusCode::BAD_GATEWAY, "{report}");
+        assert_eq!(report["ok"], false);
+        let summary = report["summary"].as_str().unwrap();
+        assert!(summary.contains(name) && summary.contains("not connected"), "{report}");
+    }
+}
