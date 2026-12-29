@@ -161,3 +161,6 @@ async fn uptime_uses_observed_minutes_and_separates_provider_failures() {
     assert_eq!(b["healthy"], 0);
     assert_eq!(b["observed"], 1);
 }
+
+#[path = "window_cases.rs"]
+mod window_cases;
