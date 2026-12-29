@@ -607,6 +607,11 @@ tested('ported','cancelling_queued_inference_does_not_consume_the_active_hold','
 tested('ported','qwen_explicit_quota_is_authoritative_and_projection_excludes_identity','qwenwork-quota:5')
 tested('partial','qwen_explicit_quota_is_authoritative_and_projection_excludes_identity','qwenwork-quota:13')
 tested('ported','workbuddy_package_totals_are_atomic_in_both_regions','workbuddy-balance:5')
+tested('ported','kilo_free_catalog_filters_safety_paid_audio_and_keeps_chat_metadata','kilo:67')
+tested('ported','dashboard_rejects_deleting_builtins_and_retains_saved_providers','kilo:81')
+tested('ported','kilo_uses_only_saved_auth_and_retries_large_output_once','kilo:89 kilo:107')
+tested('ported','kilo_paid_auth_retires_only_the_missing_model','kilo:96')
+tested('ported','kilo_busy_model_rests_two_minutes_without_pausing_others','kilo:101')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
