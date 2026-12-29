@@ -101,6 +101,16 @@ async fn cancelled_answers_debit_both_limits_once_per_attempt() {
         )
         .await;
         assert_eq!(f.call_count(), 3);
+        // Give the next call exactly its reservation. Even one leaked token
+        // from the three cancelled replies would prevent this dispatch.
+        let next = metered("collected", false);
+        let input = normalized_input_tokens(&next);
+        set(&f, json!({"budget":cost*3 + input + 500}));
+        let (status, reply) = f.send(CHAT, next).await;
+        assert_eq!(status, 200, "{reply}");
+        assert_eq!(saved(&f)["used"], cost*3 + input + 2);
+        assert_eq!(f.call_count(), 4);
+        assert_eq!(f.keys.counts(), (0, 0));
     }
 }
 
