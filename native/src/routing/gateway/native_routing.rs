@@ -37,47 +37,10 @@ pub struct Needs {
     pub tokens: u64,
 }
 
-pub fn needs_of(chat: &Value) -> Needs {
-    let tools = chat
-        .get("tools")
-        .and_then(Value::as_array)
-        .is_some_and(|a| !a.is_empty());
-    let images = chat
-        .get("messages")
-        .and_then(Value::as_array)
-        .is_some_and(|msgs| {
-            msgs.iter().any(|m| {
-                m.get("content")
-                    .and_then(Value::as_array)
-                    .is_some_and(|parts| {
-                        parts.iter().any(|p| {
-                            matches!(
-                                p.get("type").and_then(Value::as_str),
-                                Some("image_url" | "input_image" | "image")
-                            )
-                        })
-                    })
-            })
-        });
-    let tokens = super::catalog::estimate(chat)["input_tokens"]
-        .as_u64()
-        .unwrap_or_default();
-    Needs {
-        tools,
-        images,
-        tokens,
-    }
-}
-
-fn fits_needs(m: &ModelRecord, needs: Needs) -> bool {
-    if (needs.images && m.images==Some(false)) || needs.tools && !m.tools {
-        return false;
-    }
-    if needs.tokens > 0 && m.context > 0 && needs.tokens > m.context {
-        return false;
-    }
-    true
-}
+#[path = "capability_needs.rs"]
+mod capabilities;
+pub use capabilities::{capability_skips, needs_of};
+use capabilities::fits_needs;
 
 fn rank_auto(usable: &[ModelRecord], mode: &str, needs: Needs) -> Vec<ModelRecord> {
     let mut list: Vec<ModelRecord> = usable.iter().filter(|m| fits_needs(m, needs)).cloned().collect();

@@ -431,7 +431,9 @@ pub(super) async fn handle(
     let estimate = needs.tokens;
     let trim_enabled = settings["trimTools"].as_bool().unwrap_or(true);
     let chain_header = chain_members.as_ref().map(|_| asked_for.to_owned());
-    let mut skipped_models: Vec<String> = Vec::new();
+    let mut skipped_models: Vec<String> = super::native_routing::capability_skips(
+        &settings, asked_for, &usable, &candidates, needs,
+    ).into_iter().map(|(id, reason)| format!("{id} ({reason})")).collect();
     let log=Arc::new(Mutex::new(RequestLog::new(state,chain_header.clone())));
     // Kept with the answer, so the slot frees up only when the answer has ended.
     let mut permit = Some(permit);

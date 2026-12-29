@@ -335,6 +335,9 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
         &state.selector.preview(),
         now,
     );
+    for (id, reason) in super::native_routing::capability_skips(&settings, &asked, &usable, &order, needs) {
+        skipped.push(json!({"id":id,"reason":reason}));
+    }
     let kind = if is_chain {
         "chain"
     } else if matches!(asked.as_str(), "auto" | "auto:smart" | "auto:fast") {

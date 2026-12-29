@@ -565,3 +565,6 @@ mod activity_protocol_tests;
 
 #[path = "metering_fixture.rs"]
 mod metering_fixture;
+
+#[path = "capability_selection_tests.rs"]
+mod capability_selection_tests;
