@@ -402,7 +402,7 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
             );
             match plan {
                 Err(reason) => {
-                    json!({"model":c.id,"provider":provider,"status":"skip","reason":reason})
+                    json!({"model":c.id,"provider":provider,"status":"skip","reason":format!("its configured route is unavailable: {reason}")})
                 }
                 Ok(ids) => {
                     let id = &ids[0];

@@ -399,3 +399,57 @@ async fn preview_uses_composed_tools_and_the_selected_client_key() {
     }
     check_preview(&f, json!({"request":{"nothing":true}}), "synthetic", 400).await;
 }
+
+#[tokio::test]
+async fn preview_explains_pinned_route_failure_and_grant_before_backup_without_sending() {
+    let f = setup().await;
+    let mut m = f.models.get("oa/a").unwrap();
+    m.id = "rest/a".into();
+    m.provider_id = "rest".into();
+    f.models.upsert(m);
+    crate::storage::update_settings(&f.state_dir,|s|{
+ s["providers"][0]["routes"]=json!({"ids":["relay"]});
+ s["providers"].as_array_mut().unwrap().push(json!({"id":"rest","kind":"openai","enabled":true,"routes":{"ids":["paused"]}}));
+ s["routes"]=json!([{"id":"paused","kind":"proxy","cooldownUntil":4102444800000u64,"enabled":true},{"id":"relay","kind":"relay","enabled":true,"name":"Vercel relay fra1","url":"https://relay.example.test"}]);
+ s["keys"][0]["models"]=json!(["rest/a","oa/b"]);
+ s["keys"][0]["name"]=json!("VS Code");
+ s["chains"]=json!([{"name":"mine","enabled":true,"models":["rest/a","oa/b","oa/c"]}]);
+ Ok::<_,()>(())
+ }).unwrap().unwrap();
+    for restricted in [true, false] {
+        let mut ask = json!({"model":"mine"});
+        if restricted {
+            ask["keyId"] = json!("k");
+        }
+        let p = check_preview(&f, ask, "synthetic", 200).await;
+        assert_eq!(p["kind"], "chain");
+        assert_eq!(p["request"], "mine");
+        assert_eq!(p["sent"], false);
+        let steps = &p["steps"];
+        assert_eq!(steps[0]["status"], "skip", "{p}");
+        let reason = steps[0]["reason"].as_str().unwrap();
+        assert!(
+            reason.contains("its configured route is unavailable")
+                && reason.contains("resting after errors"),
+            "{p}"
+        );
+        assert_eq!(steps[1]["status"], "try");
+        assert_eq!(steps[1]["via"], "Vercel relay fra1");
+        assert_eq!(
+            p["summary"],
+            "Would try oa/b first, through Vercel relay fra1."
+        );
+        if restricted {
+            assert_eq!(p["key"], "VS Code");
+            assert_eq!(steps[2]["status"], "skip");
+            assert_eq!(
+                steps[2]["reason"],
+                "this client key does not allow that model"
+            );
+        } else {
+            assert!(p["key"].is_null());
+            assert_eq!(steps[2]["status"], "backup");
+        }
+        assert_eq!(f.call_count(), 0);
+    }
+}
