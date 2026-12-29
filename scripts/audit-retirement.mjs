@@ -286,7 +286,7 @@ tested('ported','persisted_deletion_preserves_last_paused_pin_and_cleans_spares'
 // assertions live in contract_replay/assertions.rs. Run check-retired-contracts too.
 tested('ported','adapter_contracts','freebuff-catalog-cache:7 freebuff-native-probe:71 freebuff-native-session:5 freebuff-native:6 mcp-dispatch:5 mcp-native-batch:5 mcp-native-names:5 mcp-native-route:19 mcp-pending:7 mcp-stream:31 provider-catalog-bridge:7 zai-native-messages:5 zai-native-messages:23 zai-native-request:5 deepai-native-compact:5 deepai-request-bridge:5')
 tested('covered','adapter_contracts','freebuff-native-economy:5 mcp-access-policy:28 mcp-builtin-policy:17 mcp-client-control:8 mcp-native-events:5 mcp-native-protocol:5 opencode-native-identity-server:116 provider-messages:6 provider-payload:5 qwenwork-quota:25 workbuddy-balance:17 model-order:5')
-tested('ported','cancelled_stream_debits_partial_text_and_frees_the_unused_hold','token-reservation:74')
+tested('ported',['cancelled_stream_debits_partial_text_and_frees_the_unused_hold','cancelled_answers_debit_both_limits_once_per_attempt'],'token-reservation:74')
 tested('ported','failed_dispatch_consumes_the_estimate_before_retry_or_chain_fallback','token-reservation:84')
 tested('ported','fallback_reserves_its_own_output_default_after_a_paid_refusal','token-reservation:104')
 tested('ported','overrun_charges_observed_content_without_forwarding_the_excess','token-reservation:138')
@@ -602,6 +602,11 @@ tested('ported','paused_downstream_suspends_idle_until_next_read_then_times_out_
 tested('ported',['dropping_paused_or_pending_body_cancels_once','demand_controls_reads_until_one_terminal_frame'],'dispatch-deadline:35')
 tested('partial','silent_reader_is_released_before_timeout_frame_drains','dispatch-deadline:26')
 tested('ported',['overrides_only_top_level_fields','bounded_and_fail_closed','only_reduce_the_requested_size'],'compatible-chat:49')
+tested('ported','authenticated_retry_keeps_upstream_streaming_and_bills_each_dispatch','compatible-chat:25')
+tested('ported','cancelling_queued_inference_does_not_consume_the_active_hold','compatible-chat:40')
+tested('ported','qwen_explicit_quota_is_authoritative_and_projection_excludes_identity','qwenwork-quota:5')
+tested('partial','qwen_explicit_quota_is_authoritative_and_projection_excludes_identity','qwenwork-quota:13')
+tested('ported','workbuddy_package_totals_are_atomic_in_both_regions','workbuddy-balance:5')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
