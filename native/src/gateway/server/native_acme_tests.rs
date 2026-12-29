@@ -79,6 +79,10 @@ async fn issues_and_renews_certificate_against_loopback_mock_acme_ca() {
     let b2 = base.clone();
     let b3 = base.clone();
     let b4 = base.clone();
+    let pause = Arc::new(AtomicBool::new(false));
+    let pause_cert = pause.clone();
+    let reached = Arc::new(tokio::sync::Notify::new());
+    let cert_reached = reached.clone();
     let app = Router::new()
         .route(
             "/dir",
@@ -182,12 +186,20 @@ async fn issues_and_renews_certificate_against_loopback_mock_acme_ca() {
         )
         .route(
             "/cert/1",
-            post(|| async {
+            post(move || {
+                let pause=pause_cert.clone();
+                let reached=cert_reached.clone();
+                async move {
+                if pause.load(Ordering::SeqCst){
+                    reached.notify_one();
+                    std::future::pending::<()>().await;
+                }
                 (
                     [("replay-nonce", "n7")],
                     "-----BEGIN CERTIFICATE-----\nMOCK\n-----END CERTIFICATE-----\n",
                 )
                     .into_response()
+                }
             }),
         );
     tokio::spawn(async move {
@@ -267,4 +279,102 @@ async fn issues_and_renews_certificate_against_loopback_mock_acme_ca() {
         key_after_1, key_after_2,
         "account key must be reused across renewals"
     );
+    let snapshot = crate::storage::load_settings(vault_dir.path()).unwrap();
+    let pair = read_pem_pair(vault_dir.path(), "acme");
+    pause.store(true, Ordering::SeqCst);
+    validated.store(false, Ordering::SeqCst);
+    let root = vault_dir.path().to_owned();
+    let waiting = tokio::spawn(async move {
+        renew_from_settings(
+            &reqwest::Client::builder().no_proxy().build().unwrap(),
+            &root,
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached.notified())
+        .await
+        .unwrap();
+    super::native_tls_server::stop();
+    let (status, _) = tokio::time::timeout(std::time::Duration::from_secs(2), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, 409);
+    assert_eq!(
+        crate::storage::load_settings(vault_dir.path()).unwrap(),
+        snapshot
+    );
+    assert_eq!(read_pem_pair(vault_dir.path(), "acme"), pair);
+    assert!(lookup_http01_challenge("tok_mock").is_none());
+}
+
+#[tokio::test]
+async fn stale_failed_issuance_preserves_new_configuration_and_stop_drops_request() {
+    use super::native_tls_server as tls;
+    use axum::{Router, routing::get};
+    use std::sync::Arc;
+    use tokio::{
+        sync::Notify,
+        time::{Duration, timeout},
+    };
+    let _guard = tls::TEST_RUNTIME.lock().await;
+    for cancel in [false, true] {
+        let reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let app = Router::new().route(
+            "/directory",
+            get({
+                let entered = reached.clone();
+                let finish = release.clone();
+                move || {
+                    let signal = entered.clone();
+                    let gate = finish.clone();
+                    async move {
+                        signal.notify_one();
+                        gate.notified().await;
+                        (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "failed")
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("vault.key"), [0x76; 32]).unwrap();
+        // Keep the mock challenge port occupied by our loopback fixture.
+        let config = json!({"providers":[],"https":{"mode":"domain","domain":"gw.example.test","httpPort":addr.port(),"directoryUrl":format!("http://{addr}/directory")}});
+        crate::storage::save_settings(root.path(), config.clone()).unwrap();
+        let p = root.path().to_owned();
+        let job = tokio::spawn(async move {
+            renew_from_settings(&reqwest::Client::builder().no_proxy().build().unwrap(), &p).await
+        });
+        timeout(Duration::from_secs(3), reached.notified())
+            .await
+            .unwrap();
+        let expected = if cancel {
+            tls::stop();
+            config
+        } else {
+            let newer = json!({"providers":[],"https":{"mode":"off","httpPort":9090}});
+            crate::storage::save_settings(root.path(), newer.clone()).unwrap();
+            release.notify_one();
+            newer
+        };
+        let (status, result) = timeout(Duration::from_secs(2), job).await.unwrap().unwrap();
+        if cancel {
+            assert_eq!(status, 409);
+        }
+        assert_eq!(result["ok"], false);
+        release.notify_one();
+        tokio::task::yield_now().await;
+        assert_eq!(
+            crate::storage::load_settings(root.path()).unwrap(),
+            expected
+        );
+        assert!(!pair_present(root.path(), "acme"));
+        assert!(!tls::http_listener_active());
+    }
 }

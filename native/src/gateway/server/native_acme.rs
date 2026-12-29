@@ -731,6 +731,12 @@ fn load_or_create_account_key(state_dir: &Path, directory_url: &str) -> Result<V
 
 /// Runs ACME renewal directly from `settings.https` and persists the resulting PEM pair.
 pub async fn renew_from_settings(client: &reqwest::Client, state_dir: &Path) -> (u16, Value) {
+    super::native_tls_server::until_stopped(renew_current(client, state_dir))
+        .await
+        .unwrap_or_else(|| (409, json!({"ok":false,"error":"HTTPS renewal cancelled."})))
+}
+
+async fn renew_current(client: &reqwest::Client, state_dir: &Path) -> (u16, Value) {
     let settings = crate::storage::load_settings(state_dir).unwrap_or(json!({}));
     let previous = settings.get("https");
     renew_candidate(

@@ -478,6 +478,7 @@ pub const ADDRESS: &str = "127.0.0.1:14317";
 pub const ORIGIN: &str = "http://127.0.0.1:14317";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub struct Gateway {
+    tls_maintenance: Option<tokio::task::JoinHandle<()>>,
     server: tokio::task::JoinHandle<()>,
     usage: Option<(native_keys::KeyGate, std::path::PathBuf)>,
     #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
@@ -487,8 +488,11 @@ pub struct Gateway {
 }
 impl Drop for Gateway {
     fn drop(&mut self) {
+        if let Some(task) = self.tls_maintenance.take() {
+            task.abort();
+        }
+        native_tls_server::shutdown();
         self.stop_vpns();
-        native_tls_server::stop();
         self.server.abort();
         self.save_usage();
     }
@@ -552,6 +556,7 @@ impl Gateway {
         let keys = native_keys::KeyGate::default();
         let usage = Some((keys.clone(), state_dir.clone()));
         let client = gateway_client()?;
+        let tls_client = client.clone();
         let backend = Backend {
             address: address.into(),
             #[cfg(test)]
@@ -569,13 +574,11 @@ impl Gateway {
         #[cfg(all(unix, not(feature = "desktop")))]
         let management = Some(router.clone());
         native_tls_server::register_router(router.clone());
-        if !smoke {
+        let tls_maintenance = (!smoke).then(|| {
             let tls_state_dir = profile.join("state");
             native_vpn_common::reconcile_routes_on_boot(&tls_state_dir);
-            tokio::spawn(async move {
-                let _ = native_tls_server::reload_registered(&tls_state_dir).await;
-            });
-        }
+            native_https_ops::spawn_auto_renew_task(tls_client, tls_state_dir)
+        });
         let server = tokio::spawn(async move {
             if let Err(e) = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
                 eprintln!("Native gateway stopped: {e}");
@@ -585,6 +588,7 @@ impl Gateway {
             #[cfg(all(unix, not(feature = "desktop")))]
             management,
             server,
+            tls_maintenance,
             usage,
             token,
         })

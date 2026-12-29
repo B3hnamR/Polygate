@@ -28,8 +28,7 @@ use tower::ServiceExt;
 #[cfg(test)]
 pub(super) static TEST_RUNTIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-#[cfg(test)]
-pub(super) fn clear_test_router() {
+pub(super) fn shutdown() {
     stop();
     runtime().lock().unwrap().router = None;
 }
@@ -76,7 +75,21 @@ pub fn build_server_config(cert_pem: &str, key_pem: &str) -> Result<Arc<ServerCo
     Ok(Arc::new(cfg))
 }
 
+static CHANGES: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
+static INSTALLING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(super) async fn until_stopped<T>(work: impl Future<Output = T>) -> Option<T> {
+    let mut changes = CHANGES.subscribe();
+    tokio::select! {
+        biased;
+        _=changes.changed()=>None,
+        result=async {let _guard=INSTALLING.lock().await;work.await}=>Some(result)
+    }
+}
+
 pub fn register_router(router: Router) {
+    stop();
     if let Ok(mut rt) = runtime().lock() {
         rt.revision = rt.revision.wrapping_add(1);
         rt.router = Some(router);
@@ -85,6 +98,7 @@ pub fn register_router(router: Router) {
 
 pub fn stop() {
     if let Ok(mut rt) = runtime().lock() {
+        CHANGES.send_replace(());
         rt.revision = rt.revision.wrapping_add(1);
         rt.tls_socket = None;
         rt.http_socket = None;

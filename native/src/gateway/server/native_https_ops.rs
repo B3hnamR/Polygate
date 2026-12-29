@@ -3,7 +3,7 @@
 //! - Pure-Rust X.509 DER/PEM validity parser (`notBefore` / `notAfter` -> `issuedAt`, `expiresAt`, `daysLeft`).
 //! - Public IPv4 RFC1918/loopback guard + public IP auto-detection.
 //! - Apply/Disable/Status handlers with job progress & rollback on failed ACME issuance.
-//! - Background daily auto-renewal helper (`daysLeft <= 30`).
+//! - Background auto-renewal helper (`daysLeft <= 30`).
 #![allow(dead_code)]
 use super::native_acme;
 use super::native_https::{self, HttpsConfig};
@@ -435,6 +435,18 @@ pub(super) fn status_at(state: &StandaloneState, prefix: &str) -> Response {
 }
 
 pub async fn handle_apply(state: &StandaloneState, val: Value) -> Response {
+    super::native_tls_server::until_stopped(apply(state, val))
+        .await
+        .unwrap_or_else(|| {
+            job_finish("HTTPS change cancelled.", "");
+            super::direct::json_response(
+                StatusCode::CONFLICT,
+                json!({"ok":false,"error":"HTTPS change cancelled."}),
+            )
+        })
+}
+
+async fn apply(state: &StandaloneState, val: Value) -> Response {
     let state_dir = state.backend.state_dir.clone();
     let prev_https =
         crate::storage::load_settings(&state_dir).and_then(|s| s.get("https").cloned());
@@ -577,11 +589,21 @@ pub fn handle_disable(state: &StandaloneState) -> Response {
     }
 }
 
-/// Spawns a daily background renewal task that renews ACME/IP certs with `<= 30` days left.
-pub fn spawn_auto_renew_task(client: reqwest::Client, state_dir: PathBuf) {
+/// Owned by the gateway. Dropping the gateway aborts initial reload and all future checks.
+pub fn spawn_auto_renew_task(
+    client: reqwest::Client,
+    state_dir: PathBuf,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let _ = super::native_tls_server::until_stopped(
+            super::native_tls_server::reload_registered(&state_dir),
+        )
+        .await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        let mut timer = tokio::time::interval(Duration::from_secs(6 * 3600));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            tokio::time::sleep(Duration::from_secs(86_400)).await;
+            timer.tick().await;
             let s = crate::storage::load_settings(&state_dir).unwrap_or(json!({}));
             let mode = s
                 .pointer("/https/mode")
@@ -600,5 +622,5 @@ pub fn spawn_auto_renew_task(client: reqwest::Client, state_dir: PathBuf) {
                 let _ = native_acme::renew_from_settings(&client, &state_dir).await;
             }
         }
-    });
+    })
 }

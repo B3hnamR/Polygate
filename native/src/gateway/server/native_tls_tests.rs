@@ -149,6 +149,7 @@ async fn serves_live_https_with_hsts_over_loopback() {
         }
     });
 
+    super::native_tls_server::register_router(router.clone());
     let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let redirect = http.local_addr().unwrap().port();
     drop(http);
@@ -249,7 +250,7 @@ async fn serves_live_https_with_hsts_over_loopback() {
     assert_eq!(answer.text().await.unwrap(), "fixture.authorization");
     super::native_acme::clear_http01_challenge(token);
     exercise_staged_installation(&settings["https"], occupied, bound).await;
-    super::native_tls_server::clear_test_router();
+    super::native_tls_server::shutdown();
     stop();
     assert!(!runtime_status().0);
     assert!(!super::native_tls_server::serves_challenges(redirect));
@@ -298,7 +299,6 @@ async fn exercise_staged_installation(
     let root = temp.path();
     std::fs::write(root.join("vault.key"), [0x76; 32]).unwrap();
     save_settings(root, json!({"providers":[]})).unwrap();
-    tls::register_router(Router::new());
     let mut candidate = initial.clone();
     candidate["port"] = json!(busy);
     assert!(

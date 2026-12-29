@@ -373,7 +373,7 @@ async fn dispatch_inner(state: StandaloneState, req: Request, target: super::das
             );
         }
         state.keys.save(&state.backend.state_dir);
-        super::native_tls_server::stop();
+        super::native_tls_server::shutdown();
         let _ = super::native_warp::disconnect(&state);
         let _ = super::native_psiphon::disconnect(&state);
         let _ = super::native_surfshark::disconnect(&state);
