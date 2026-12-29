@@ -210,21 +210,26 @@ async fn refresh_openai_compat(
         }
     }
 
+    let advertised = !entries.is_empty();
+    // Selection filters advertised rows only. Extra IDs are explicit additions,
+    // including IDs missing from a restricted or incomplete catalog.
+    if !sel.is_empty() {
+        entries.retain(|(id, _, _)| is_selected(provider_id, id, sel));
+        seen.clear();
+        seen.extend(entries.iter().map(|(id, _, _)| id.clone()));
+    }
     for mid in manual {
         if !mid.trim().is_empty() && seen.insert(mid.clone()) {
             entries.push((mid.clone(), mid.clone(),Value::Null));
         }
     }
 
-    if entries.is_empty() {
+    if !advertised && entries.is_empty() {
         return Err(upstream_err.unwrap_or_else(|| "Provider returned an empty catalog. Existing models were kept.".to_owned()));
     }
 
     let mut records = Vec::new();
     for (id, name,facts) in entries {
-        if !is_selected(provider_id, &id, sel) {
-            continue;
-        }
         let full = format!("{provider_id}/{id}");
         records.push(ModelRecord {
             id: full,
@@ -856,11 +861,11 @@ mod tests {
             )
             .await
             .unwrap(),
-            1
+            2
         );
         assert!(reg.get("custom/manual-1").is_some());
         assert!(reg.get("custom/gpt-test").is_none());
-        assert!(reg.get("custom/manual-2").is_none());
+        assert!(reg.get("custom/manual-2").is_some());
 
         let providers = ProviderRegistry::default();
         let proxies = super::super::proxy_pool::ProxyPool::default();

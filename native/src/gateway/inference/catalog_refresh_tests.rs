@@ -563,3 +563,102 @@ fn bulk_deletion_invalidates_pending_checks_and_allows_new_discovery() {
     assert_eq!(fresh.publish(insert).unwrap(), 1);
     assert_eq!(models.get(&row.id).unwrap().state, ModelState::Unchecked);
 }
+
+#[tokio::test]
+async fn explicit_extra_ids_survive_restricted_discovery_without_overwriting_selected_metadata() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/models",
+        get(|| async {
+            Json(json!({"data":[
+                {"id":"a","name":"Advertised","context_length":8192},
+                {"id":"b","name":"Unselected"},"c","d"
+            ]}))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let models = ModelRegistry::default();
+    for (url, count) in [(base.as_str(), 3), ("", 2)] {
+        let n = sync_openai_compat_models_via_exit(
+            &client,
+            &Exit::Direct {},
+            &models,
+            "p",
+            url,
+            None,
+            Some(&["a".into(), "c".into()]),
+            Some(&["a".into(), "b".into(), "b".into()]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(n, count);
+        assert!(models.get("p/d").is_none());
+        assert_eq!(models.get("p/b").unwrap().name, "b");
+        if !url.is_empty() {
+            let a = models.get("p/a").unwrap();
+            assert_eq!(a.name, "Advertised");
+            assert_eq!(a.context, 8192);
+            assert!(models.get("p/c").is_some());
+        }
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn workbuddy_selection_keeps_basic_models_and_requires_opt_in_for_paid_variants() {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let models = ModelRegistry::default();
+    let providers = ProviderRegistry::default();
+    let proxies = super::super::proxy_pool::ProxyPool::default();
+    for (selected, basic, paid) in [
+        (None, true, false),
+        (Some(json!([])), true, false),
+        (Some(json!(["b"])), false, true),
+        (Some(json!(["unknown"])), false, false),
+    ] {
+        let mut settings = json!({"providers":[{"id":"workbuddy","enabled":true}],
+            "workbuddy":{"accounts":[{"models":["a","b"],"paidModelIds":["b"]}]}});
+        if let Some(selected) = selected {
+            settings["providers"][0]["selected"] = selected;
+        }
+        let (count, errors) =
+            sync_from_settings(&client, &providers, &models, &proxies, &settings, None, 1).await;
+        assert!(errors.is_empty());
+        assert_eq!(count, usize::from(basic) + usize::from(paid));
+        assert_eq!(models.get("workbuddy/a").is_some(), basic);
+        assert_eq!(models.get("workbuddy/b").is_some(), paid);
+    }
+}
+
+#[tokio::test]
+async fn qwen_selection_keeps_advertised_windows_and_ignores_duplicate_choices() {
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let models = ModelRegistry::default();
+    let providers = ProviderRegistry::default();
+    let proxies = super::super::proxy_pool::ProxyPool::default();
+    let a = QWENWORK_FALLBACK_MODELS[0];
+    let b = QWENWORK_FALLBACK_MODELS[1];
+    for (selected, count) in [
+        (json!([]), QWENWORK_FALLBACK_MODELS.len()),
+        (json!([b.0, a.0, b.0]), 2),
+        (json!([a.0]), 1),
+    ] {
+        let settings = json!({"providers":[{"id":"qwenwork","enabled":true,"selected":selected}],
+            "qwenwork":{"accounts":[{"enabled":true}]}});
+        let (n, errors) =
+            sync_from_settings(&client, &providers, &models, &proxies, &settings, None, 1).await;
+        assert!(errors.is_empty());
+        assert_eq!(n, count);
+        let first = models.get(&format!("qwenwork/{}", a.0)).unwrap();
+        assert_eq!(
+            (first.name.as_str(), first.context, first.reasoning),
+            (a.1, a.2, a.3)
+        );
+        assert_eq!(
+            models.get(&format!("qwenwork/{}", b.0)).is_some(),
+            count > 1
+        );
+    }
+}
