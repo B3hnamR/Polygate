@@ -236,3 +236,54 @@ async fn authenticated_socks_preserves_remote_domain_and_returns_bad_gateway_on_
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn socks_registry_caps_busy_listeners_and_keeps_accepted_connections() {
+    let registry = Mutex::new(HashMap::new());
+    let open = |i| bridge_with_registry(&format!("socks5://192.0.2.1:{}", 20000 + i), &registry);
+    let first = open(0);
+    let address = first.strip_prefix("http://").unwrap();
+    let mut client = TcpStream::connect(address).await.unwrap();
+    let active = registry
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .active
+        .clone();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while active.load(Ordering::Acquire) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    for i in 1..64 {
+        assert!(open(i).starts_with("http://127.0.0.1:"));
+    }
+    {
+        let map = registry.lock().unwrap();
+        assert_eq!(map.len(), MAX_BRIDGES);
+        for entry in map.values() {
+            entry.active.store(1, Ordering::Release);
+            entry
+                .last_ms
+                .store(if entry.url == first { 0 } else { 1 }, Ordering::Release);
+        }
+    }
+    for i in 64..80 {
+        assert!(open(i).starts_with("http://127.0.0.1:"));
+        assert_eq!(registry.lock().unwrap().len(), MAX_BRIDGES);
+    }
+    assert!(registry.lock().unwrap().values().all(|e| e.url != first));
+    registry.lock().unwrap().clear();
+    assert!(registry.lock().unwrap().is_empty());
+    client.write_all(b"invalid\r\n\r\n").await.unwrap();
+    let mut answer = String::new();
+    tokio::time::timeout(Duration::from_secs(3), client.read_to_string(&mut answer))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(answer.contains("400 Bad Request"));
+}

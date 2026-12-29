@@ -34,6 +34,14 @@ struct BridgeEntry {
     shutdown: Arc<Notify>,
 }
 
+impl Drop for BridgeEntry {
+    fn drop(&mut self) {
+        // A single accept loop owns this notification. Retain the permit
+        // even if the task hasn't started listening yet.
+        self.shutdown.notify_one();
+    }
+}
+
 struct ActiveGuard {
     active: Arc<AtomicUsize>,
     last_ms: Arc<AtomicU64>,
@@ -149,13 +157,16 @@ pub fn parse_socks_url(raw: &str) -> Option<SocksUpstream> {
 /// Returns a local `http://127.0.0.1:<port>` proxy URL bridging a SOCKS upstream,
 /// or returns `raw` unchanged when it is not a SOCKS URL or no Tokio runtime is active.
 pub fn bridge_socks_url(raw: &str) -> String {
+    bridge_with_registry(raw, BRIDGES.get_or_init(|| Mutex::new(HashMap::new())))
+}
+
+fn bridge_with_registry(raw: &str, registry: &Mutex<HashMap<String, BridgeEntry>>) -> String {
     let Some(up) = parse_socks_url(raw) else {
         return raw.to_owned();
     };
     let key = key_of(&up);
     let now = now_ms();
-    let mut map = BRIDGES
-        .get_or_init(|| Mutex::new(HashMap::new()))
+    let mut map = registry
         .lock()
         .unwrap_or_else(|e| e.into_inner());
 
@@ -169,9 +180,7 @@ pub fn bridge_socks_url(raw: &str) -> String {
         .map(|(k, _)| k.clone())
         .collect();
     for k in expired {
-        if let Some(entry) = map.remove(&k) {
-            entry.shutdown.notify_waiters();
-        }
+        map.remove(&k);
     }
 
     if let Some(existing) = map.get(&key) {
@@ -183,15 +192,15 @@ pub fn bridge_socks_url(raw: &str) -> String {
         return raw.to_owned();
     };
 
+    // Retire idle listeners first. Already accepted sockets live in their own
+    // tasks and keep running even when every listener has an active socket.
     if map.len() >= MAX_BRIDGES
-        && let Some(oldest) = map
-            .iter()
-            .filter(|(_, e)| e.active.load(Ordering::Acquire) == 0)
-            .min_by_key(|(_, e)| e.last_ms.load(Ordering::Acquire))
-            .map(|(k, _)| k.clone())
-        && let Some(entry) = map.remove(&oldest)
+        && let Some(oldest) = map.iter().min_by_key(|(_, entry)| (
+            entry.active.load(Ordering::Acquire) != 0,
+            entry.last_ms.load(Ordering::Acquire),
+        )).map(|(key, _)| key.clone())
     {
-        entry.shutdown.notify_waiters();
+        map.remove(&oldest);
     }
 
     let Ok(std_listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
@@ -221,6 +230,7 @@ pub fn bridge_socks_url(raw: &str) -> String {
     handle.spawn(async move {
         loop {
             tokio::select! {
+                biased;
                 _ = task_shutdown.notified() => break,
                 res = listener.accept() => {
                     let Ok((client, _)) = res else {
