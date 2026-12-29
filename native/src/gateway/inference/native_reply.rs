@@ -41,6 +41,7 @@ pub(super) struct Observer {
     public_model:Option<String>,
     endings: crate::protocol::sse::LineEndings,
     line: Vec<u8>,
+    continued: Vec<u8>,
     guard: Option<ToolGuard>,
     asked: usize,
     finished: Vec<u64>,
@@ -67,6 +68,7 @@ impl Observer {
             public_model:None,
             endings: Default::default(),
             line: Vec::new(),
+            continued: Vec::new(),
             guard,
             asked: asked.max(1),
             finished: Vec::new(),
@@ -211,11 +213,13 @@ impl Observer {
             if self.stopped() {
                 break;
             }
+            if self.continued.len() + self.line.len() + part.len() > MAX_LINE {
+                self.fail("Upstream sent an oversized stream event", &mut out);
+                break;
+            }
             self.line.extend_from_slice(part);
             if part.ends_with(b"\n") {
                 self.consume(&mut out);
-            } else if self.line.len() > MAX_LINE {
-                self.fail("Upstream sent an oversized stream event", &mut out);
             }
         }
         out
@@ -227,6 +231,9 @@ impl Observer {
             self.line.extend_from_slice(b"\n\n");
             self.consume(&mut out);
         }
+        if !self.stopped() && !self.continued.is_empty() {
+            self.finish_continued(&mut out);
+        }
         if !self.complete() {
             self.fail(CUT_SHORT, &mut out);
         }
@@ -235,6 +242,19 @@ impl Observer {
 
     fn consume(&mut self, out: &mut Vec<u8>) {
         let line = std::mem::take(&mut self.line);
+        // Keep the low-latency path for complete single-line events. An
+        // incomplete JSON value belongs to the event until its blank line.
+        if !self.continued.is_empty() {
+            if let Some(data) = line.strip_prefix(b"data:") {
+                self.continued.push(b'\n');
+                self.continued.extend_from_slice(data.trim_ascii());
+            } else if line == b"\n" {
+                self.finish_continued(out);
+            } else {
+                out.extend_from_slice(&line);
+            }
+            return;
+        }
         let Some(data) = line.strip_prefix(b"data:").map(<[u8]>::trim_ascii) else {
             out.extend_from_slice(&line);
             return;
@@ -258,13 +278,30 @@ impl Observer {
             out.extend_from_slice(b"data: [DONE]\n\n");
             return;
         }
-        let Ok(mut chunk) = serde_json::from_slice::<Value>(data) else {
+        let parsed = serde_json::from_slice::<Value>(data);
+        if !data.is_empty() && parsed.as_ref().is_err_and(|e| e.is_eof()) {
+            self.continued.extend_from_slice(data);
+            return;
+        }
+        let Ok(chunk) = parsed else {
             if self.guard.is_some() && !data.is_empty() {
                 return self.fail("Upstream sent malformed SSE data", out);
             }
             out.extend_from_slice(&line);
             return;
         };
+        self.emit_chunk(chunk, Some(&line), out);
+    }
+
+    fn finish_continued(&mut self, out: &mut Vec<u8>) {
+        let data = std::mem::take(&mut self.continued);
+        match serde_json::from_slice(&data) {
+            Ok(chunk) => self.emit_chunk(chunk, None, out),
+            Err(_) => self.fail("Upstream sent malformed SSE data", out),
+        }
+    }
+
+    fn emit_chunk(&mut self, mut chunk: Value, line: Option<&[u8]>, out: &mut Vec<u8>) {
         let rewrite=self.public_model.is_some() && chunk["model"].is_string() && chunk["error"].is_null();
         if rewrite {chunk["model"]=json!(self.public_model);}
         if !chunk["error"].is_null() {
@@ -309,8 +346,13 @@ impl Observer {
             }
         }
         match decision {
-            None if rewrite=>out.extend_from_slice(format!("data: {chunk}\n").as_bytes()),
-            None => out.extend_from_slice(&line),
+            None if rewrite && line.is_some() => {
+                out.extend_from_slice(format!("data: {chunk}\n").as_bytes())
+            }
+            None => match line {
+                Some(raw) => out.extend_from_slice(raw),
+                None => out.extend_from_slice(format!("data: {chunk}\n\n").as_bytes()),
+            },
             Some(Ok(true)) => out.extend_from_slice(format!("data: {chunk}\n\n").as_bytes()),
             Some(Ok(false)) => {}
             Some(Err(message)) => self.fail(message, out),

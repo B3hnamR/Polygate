@@ -110,3 +110,45 @@ fn split_crlf_and_unterminated_done_are_observed_exactly_once() {
     out.extend(observer.push(b"data: y\n\n"));
     assert_eq!(out, b"data: x\n\ndata: y\n\n");
 }
+
+#[tokio::test]
+async fn multiline_reasoning_reaches_the_collected_message() {
+    let wire = r#"data:{"choices":[{"index":0,"delta":{"reasoning":"thought"},
+data:"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+"#;
+    for size in [1, 5, wire.len()] {
+        let mut observer = Observer::new(1, None);
+        let mut output = Vec::new();
+        for part in wire.as_bytes().chunks(size) {
+            output.extend(observer.push(part));
+        }
+        output.extend(observer.end());
+        let reply = assemble(&output, true);
+        assert_eq!(
+            reply["choices"][0]["message"]["reasoning_content"],
+            "thought"
+        );
+        assert_eq!(
+            String::from_utf8(output)
+                .unwrap()
+                .matches("thought")
+                .count(),
+            1
+        );
+    }
+    let (result, _) = collect(
+        Body::from(wire),
+        Observer::new(1, None),
+        Duration::from_secs(2),
+    )
+    .await;
+    assert_eq!(
+        result.unwrap()["choices"][0]["message"]["reasoning_content"],
+        "thought"
+    );
+}
