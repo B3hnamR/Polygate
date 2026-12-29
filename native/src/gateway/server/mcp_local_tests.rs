@@ -39,3 +39,61 @@ fn command_inherits_only_public_environment() {
     entry.env.insert("LONG".into(), "x".repeat(1024 * 1024));
     assert!(local_command(&entry).unwrap_err().contains("1 MiB"));
 }
+
+#[test]
+fn refresh_publishes_only_latest_enabled_server_revision() {
+    let hub = McpHub::default();
+    let mut server = McpServerEntry {
+        id: "s".into(),
+        enabled: true,
+        url: Some("http://old.invalid".into()),
+        ..Default::default()
+    };
+    hub.upsert_server(server.clone());
+    let begin = || {
+        hub.begin_refresh("s", Some("http://old.invalid"))
+            .unwrap()
+            .1
+    };
+    let tools = |name: &str| {
+        Ok(vec![McpToolSpec {
+            server_id: "s".into(),
+            name: name.into(),
+            exposed_name: format!("s__{name}"),
+            description: String::new(),
+            input_schema: json!({}),
+        }])
+    };
+    let older = begin();
+    let newer = begin();
+    assert_eq!(hub.finish_refresh("s", newer, tools("new")), Ok(1));
+    assert!(hub.finish_refresh("s", older, tools("old")).is_err());
+    assert_eq!(hub.visible_tools()[0].name, "new");
+    let pending = begin();
+    server.url = Some("http://new.invalid".into());
+    hub.upsert_server(server.clone());
+    assert!(hub.visible_tools().is_empty());
+    assert!(hub.finish_refresh("s", pending, tools("old")).is_err());
+    assert!(hub.begin_refresh("s", Some("http://old.invalid")).is_err());
+    for change in ["replace", "disable", "delete", "reset"] {
+        hub.upsert_server(server.clone());
+        let (_, ticket) = hub.begin_refresh("s", server.url.as_deref()).unwrap();
+        match change {
+            "replace" => hub.upsert_server(server.clone()),
+            "disable" => hub.upsert_server(McpServerEntry {
+                enabled: false,
+                ..server.clone()
+            }),
+            "delete" => assert!(hub.remove_server("s")),
+            _ => hub.replace_servers(vec![]),
+        }
+        assert!(
+            hub.finish_refresh("s", ticket, Err("stale".into()))
+                .unwrap_err()
+                .contains("superseded")
+        );
+        if change != "replace" {
+            assert!(hub.begin_refresh("s", server.url.as_deref()).is_err());
+        }
+    }
+}

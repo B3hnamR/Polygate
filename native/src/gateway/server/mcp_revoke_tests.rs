@@ -70,6 +70,7 @@ async fn stale_servers_are_hidden_and_calls_stop_during_initialization_or_betwee
         state
             .mcp
             .upsert_server(serde_json::from_value(server.clone()).unwrap());
+        tests::seed_tools(&state.mcp);
         saved["keys"][0]["used"] = json!(1);
         state.keys.forget("k1");
         let cases = mutations(&saved);
@@ -196,6 +197,7 @@ async fn negotiated_session_expires_once_and_builtin_grants_are_rechecked() {
         state
             .mcp
             .upsert_server(serde_json::from_value(entry.clone()).unwrap());
+        tests::seed_tools(&state.mcp);
         crate::storage::save_settings(dir.path(), saved.clone()).unwrap();
         let counts = Arc::new(std::sync::Mutex::new((0, 0, 0)));
         let hits = counts.clone();

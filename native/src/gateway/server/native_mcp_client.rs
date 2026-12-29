@@ -177,14 +177,8 @@ pub async fn sync_http_server_tools(
     server_id: &str,
     url: &str,
 ) -> Result<usize, String> {
-    let entry = hub.server_entry(server_id);
-    let headers = entry
-        .as_ref()
-        .map(|e| &e.headers)
-        .cloned()
-        .unwrap_or_default();
-    let timeout_sec = entry.and_then(|e| e.timeout_sec).unwrap_or(30);
-    let res = http_rpc_with_opts(client, url, &headers, timeout_sec, "tools/list", json!({})).await;
+    let (entry, ticket) = hub.begin_refresh(server_id, Some(url))?;
+    let res = http_rpc_with_opts(client, url, &entry.headers, entry.timeout_sec.unwrap_or(30), "tools/list", json!({})).await;
     match res {
         Ok(result) => {
             let list = result
@@ -212,15 +206,9 @@ pub async fn sync_http_server_tools(
                     })
                 })
                 .collect();
-            let count = specs.len();
-            hub.clear_server_error(server_id);
-            hub.set_server_tools(server_id, specs);
-            Ok(count)
+            hub.finish_refresh(server_id, ticket, Ok(specs))
         }
-        Err(e) => {
-            hub.set_server_error(server_id, e.clone());
-            Err(e)
-        }
+        Err(e) => hub.finish_refresh(server_id, ticket, Err(e)),
     }
 }
 
@@ -286,12 +274,7 @@ pub async fn reconnect_server(
     if let Some(url) = mcp.server_url(id).filter(|u| !u.is_empty()) {
         return sync_http_server_tools(client, mcp, id, &url).await;
     }
-    let Some(entry) = mcp
-        .server_entry(id)
-        .filter(|e| e.command.as_deref().is_some_and(|c| !c.is_empty()))
-    else {
-        return Err("missing_server_url".to_owned());
-    };
+    let (entry, ticket) = mcp.begin_refresh(id, None)?;
     match stdio_rpc_entry(&entry, "tools/list", json!({})).await {
         Ok(doc) => {
             let specs: Vec<McpToolSpec> = doc
@@ -319,15 +302,9 @@ pub async fn reconnect_server(
                         .collect()
                 })
                 .unwrap_or_default();
-            let count = specs.len();
-            mcp.clear_server_error(id);
-            mcp.set_server_tools(id, specs);
-            Ok(count)
+            mcp.finish_refresh(id, ticket, Ok(specs))
         }
-        Err(e) => {
-            mcp.set_server_error(id, e.clone());
-            Err(e)
-        }
+        Err(e) => mcp.finish_refresh(id, ticket, Err(e)),
     }
 }
 

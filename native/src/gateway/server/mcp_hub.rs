@@ -72,6 +72,7 @@ pub(super) struct ServerIdentities(BTreeMap<String, std::sync::Weak<McpServerEnt
 
 struct HubInner {
     servers: BTreeMap<String, Arc<McpServerEntry>>,
+    refreshes: BTreeMap<String, Arc<()>>,
     tools: BTreeMap<String, Vec<McpToolSpec>>,
     errors: BTreeMap<String, String>,
     sessions: HashMap<String, u64>,
@@ -95,6 +96,7 @@ impl McpHub {
         Self {
             inner: Arc::new(Mutex::new(HubInner {
                 servers: BTreeMap::new(),
+                refreshes: BTreeMap::new(),
                 tools: BTreeMap::new(),
                 errors: BTreeMap::new(),
                 sessions: HashMap::new(),
@@ -104,26 +106,53 @@ impl McpHub {
         }
     }
 
-    pub fn set_server_error(&self, server_id: &str, err: String) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.errors.insert(server_id.to_owned(), err);
-        }
+    pub(super) fn begin_refresh(&self, id: &str, url: Option<&str>) -> Result<(Arc<McpServerEntry>, Arc<()>), String> {
+        let mut g = self.inner.lock().map_err(|_| "MCP hub unavailable")?;
+        let server = g.servers.get(id).filter(|s| s.enabled && s.url.as_deref().filter(|v| !v.is_empty()) == url)
+            .cloned().ok_or("MCP server changed or disabled")?;
+        let ticket = Arc::new(());
+        g.refreshes.insert(id.to_owned(), ticket.clone());
+        Ok((server, ticket))
     }
 
-    pub fn clear_server_error(&self, server_id: &str) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.errors.remove(server_id);
+    pub(super) fn finish_refresh(&self, id: &str, ticket: Arc<()>, result: Result<Vec<McpToolSpec>,String>) -> Result<usize,String> {
+        let mut g = self.inner.lock().map_err(|_| "MCP hub unavailable")?;
+        if !g.refreshes.get(id).is_some_and(|current| Arc::ptr_eq(current, &ticket)) {
+            return Err("MCP refresh superseded".into());
+        }
+        g.refreshes.remove(id);
+        match result {
+            Ok(specs) => {
+                let count = specs.len();
+                g.errors.remove(id);
+                g.tools.insert(id.to_owned(), specs);
+                Ok(count)
+            }
+            Err(message) => {
+                g.errors.insert(id.to_owned(), message.clone());
+                Err(message)
+            }
         }
     }
 
     pub fn upsert_server(&self, entry: McpServerEntry) {
         if let Ok(mut g) = self.inner.lock() {
+            g.refreshes.remove(&entry.id);
+            g.errors.remove(&entry.id);
+            if let Some(old) = g.servers.get(&entry.id)
+                && (old.url != entry.url || old.command != entry.command || old.args != entry.args
+                    || old.transport != entry.transport || old.headers != entry.headers || old.env != entry.env
+                    || old.cwd != entry.cwd || old.route_id != entry.route_id) {
+                g.tools.remove(&entry.id);
+            }
             g.servers.insert(entry.id.clone(), Arc::new(entry));
         }
     }
 
     pub fn replace_servers(&self, entries: Vec<McpServerEntry>) {
         if let Ok(mut g) = self.inner.lock() {
+            g.refreshes.clear();
+            g.errors.clear();
             g.servers.clear();
             g.tools.clear();
             for entry in entries {
@@ -136,6 +165,8 @@ impl McpHub {
         let Ok(mut g) = self.inner.lock() else {
             return false;
         };
+        g.refreshes.remove(id);
+        g.errors.remove(id);
         g.tools.remove(id);
         g.servers.remove(id).is_some()
     }

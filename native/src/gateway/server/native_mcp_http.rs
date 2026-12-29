@@ -394,19 +394,7 @@ pub(super) mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
-    pub(in crate::gateway) async fn fixture() -> (tempfile::TempDir, StandaloneState, ClientKey, Value) {
-        let dir = tempfile::tempdir().unwrap();
-        let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
-        let mcp = Arc::new(McpHub::default());
-        mcp.upsert_server(McpServerEntry {
-            id: "fs".into(),
-            name: "Files".into(),
-            enabled: true,
-            url: None,
-            command: Some("mcp-fs".into()),
-            disabled_tools: vec!["rm".into()],
-            ..Default::default()
-        });
+    pub(super) fn seed_tools(mcp: &McpHub) {
         mcp.set_server_tools(
             "fs",
             vec![
@@ -426,6 +414,22 @@ pub(super) mod tests {
                 },
             ],
         );
+    }
+
+    pub(in crate::gateway) async fn fixture() -> (tempfile::TempDir, StandaloneState, ClientKey, Value) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        let mcp = Arc::new(McpHub::default());
+        mcp.upsert_server(McpServerEntry {
+            id: "fs".into(),
+            name: "Files".into(),
+            enabled: true,
+            url: None,
+            command: Some("mcp-fs".into()),
+            disabled_tools: vec!["rm".into()],
+            ..Default::default()
+        });
+        seed_tools(&mcp);
         let state = StandaloneState {
             backend: Backend {
                 address: "127.0.0.1:0".into(),
