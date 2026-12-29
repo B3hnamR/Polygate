@@ -379,20 +379,9 @@ pub fn find_wireproxy() -> Option<PathBuf> {
     super::native_vpn_live::find_binary(super::native_vpn_live::binary_name("surfshark"))
 }
 
+#[cfg(test)]
 pub fn find_usque(configured: Option<&str>) -> Option<PathBuf> {
-    if let Some(p) = configured.map(str::trim).filter(|s| !s.is_empty()) {
-        let pb = PathBuf::from(p);
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    if let Some(env_p) = std::env::var_os("POLYGATE_WARP_HELPER") {
-        let pb = PathBuf::from(env_p);
-        if pb.is_file() {
-            return Some(pb);
-        }
-    }
-    super::native_vpn_live::find_binary(super::native_vpn_live::binary_name("warp"))
+    super::native_warp::resolve_usque(configured).ok()
 }
 
 // --- Pure-Rust RFC 7748 Curve25519 (X25519) public key derivation for WireGuard keys ---

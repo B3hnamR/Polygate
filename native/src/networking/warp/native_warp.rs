@@ -3,9 +3,12 @@
 //! pooled local SOCKS5 tunnels (1..=4), plain/split handshake (`USQUE_FRAGMENT`) fallback
 //! across H2 endpoints, SOCKS5 + trace verification, managed route sync, and round-robin exit selection.
 #![allow(dead_code)]
+#[path = "helper_diagnostics.rs"]
+mod diagnostics;
+pub(super) use diagnostics::resolve_usque;
 use super::native_server::StandaloneState;
 use super::native_vpn_common::{
-    EgressInfo, ensure_managed_route, find_usque, free_port, hide_window, now_ms, socks5_alive,
+    EgressInfo, ensure_managed_route, free_port, hide_window, now_ms, socks5_alive,
     trace_via_socks,
 };
 use serde_json::{Value, json};
@@ -187,14 +190,7 @@ async fn register_identity(helper: &Path, file: &Path) -> Result<(), String> {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let combined = format!("{stdout}\n{stderr}");
-        if combined.contains("429") || combined.contains("1015") {
-            return Err(
-                "Cloudflare is rate limiting WARP registrations; try again in 15 minutes."
-                    .to_owned(),
-            );
-        }
-        let tail: String = combined.trim().chars().rev().take(240).collect::<String>().chars().rev().collect();
-        return Err(format!("WARP registration failed: {tail}"));
+        return Err(diagnostics::registration_error(&combined));
     }
     if !valid_identity(file) {
         return Err("WARP registration finished without a usable identity".to_owned());
@@ -307,30 +303,13 @@ async fn start_one_tunnel(
                 }
             }
             let _ = child.start_kill();
-            let err_tail = stderr_buf
-                .lock()
-                .ok()
-                .map(|g| g.trim().chars().take(160).collect::<String>())
-                .unwrap_or_default();
-            tried.push(format!(
-                "{label}: {}{}",
-                if alive {
-                    "no answer in time"
-                } else {
-                    "no SOCKS port opened"
-                },
-                if err_tail.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({err_tail})")
-                }
-            ));
+            let reason = stderr_buf.lock().ok()
+                .map(|s| diagnostics::short_reason(&s, alive))
+                .unwrap_or("helper stopped");
+            tried.push(format!("{label}: {reason}"));
         }
     }
-    Err(format!(
-        "Could not start a WARP tunnel. Tried {}.",
-        tried.join("; ")
-    ))
+    Err(diagnostics::explain(&tried))
 }
 
 pub(super) fn stop_all_sync() {
@@ -384,16 +363,12 @@ pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
         );
     }
     let binary = super::native_vpn_live::binary_name("warp");
-    let Some(helper) = find_usque(helper_path_cfg(&settings)) else {
-        return (
+    let helper = match resolve_usque(helper_path_cfg(&settings)) {
+        Ok(path) => path,
+        Err(reason) => return (
             503,
-            json!({
-                "ok": false,
-                "installed": false,
-                "binary": binary,
-                "error": "WARP helper (usque) is not installed in resources/warp.",
-            }),
-        );
+            json!({"ok":false, "installed":false, "binary":binary, "error":reason}),
+        ),
     };
     if let Ok(mut rt) = runtime().lock() {
         if rt.busy {
@@ -679,7 +654,8 @@ pub async fn rotate(state: &StandaloneState) -> (u16, Value) {
 
 pub fn status(settings: &Value) -> Value {
     let cfg = settings.get("warp");
-    let found = find_usque(helper_path_cfg(settings));
+    let helper = resolve_usque(helper_path_cfg(settings));
+    let found = helper.as_ref().ok();
     let installed = found.is_some();
     let engine = cfg
         .and_then(|c| c.get("engine"))
@@ -775,7 +751,7 @@ pub fn status(settings: &Value) -> Value {
             "note": if installed {
                 "usque helper detected."
             } else {
-                "Native WARP tunnel helper (usque) is not installed."
+                helper.as_ref().err().map(String::as_str).unwrap_or_default()
             },
         },
     })

@@ -259,8 +259,8 @@ pub async fn try_handle(
             let s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             let cfg_p = s.pointer("/warp/helperPath").and_then(Value::as_str);
             let binary = super::native_vpn_live::binary_name("warp");
-            Some(match super::native_vpn_common::find_usque(cfg_p) {
-                Some(p) => {
+            Some(match super::native_warp::resolve_usque(cfg_p) {
+                Ok(p) => {
                     let mut doc = super::native_warp::status(&s);
                     if let Some(o) = doc.as_object_mut() {
                         o.insert("ok".into(), json!(true));
@@ -270,9 +270,9 @@ pub async fn try_handle(
                     }
                     ok_json(doc)
                 }
-                None => vpn_resp((
+                Err(reason) => vpn_resp((
                     503,
-                    json!({ "ok": false, "installed": false, "binary": binary, "error": format!("{binary} is not installed on this machine") }),
+                    json!({ "ok": false, "installed": false, "binary": binary, "error": reason }),
                 )),
             })
         }
