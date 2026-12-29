@@ -742,6 +742,7 @@ mod tests {
     fn prepare_payload_rewrites_history_and_omits_tools_when_empty() {
         let body = json!({
             "model": "fbm1.handle",
+            "temperature":0.2,"codebuff_metadata":{"cost_mode":"free"},
             "tools": [read_tool(), edit_tool(), bash_tool()],
             "messages": [
                 { "role": "system", "content": "client system" },
@@ -770,13 +771,34 @@ mod tests {
             ],
             "tool_choice": { "type": "function", "function": { "name": "read" } }
         });
-        let out = prepare_payload(&body, Some("Test"), "December 17, 2026");
+        let out = prepare_payload(&body, Some("Gemini 4 Argon"), "December 17, 2026");
+        let system = &out["payload"]["messages"][0];
+        assert_eq!(system["role"], "system");
+        let prompt = system["content"].as_str().unwrap();
+        assert!(prompt.starts_with("You are Buffy, the coding agent behind Freebuff."));
+        assert!(prompt.contains("Current date: December 17, 2026."));
+        assert!(prompt.contains("Model: Gemini 4 Argon."));
+        assert!(prompt.ends_with("client system"));
+        assert_eq!(out["payload"]["temperature"], 0.2);
+        assert_eq!(out["payload"]["codebuff_metadata"]["cost_mode"], "free");
+        let plan = &out["tool_plan"];
+        assert_eq!(plan["enabled"], true);
+        assert_eq!(
+            plan["official_to_client"]["read_files"]["clientName"],
+            "read"
+        );
+        assert_eq!(
+            plan["official_to_client"]["run_terminal_command"]["clientName"],
+            "bash"
+        );
         let payload = &out["payload"];
         assert_eq!(payload["tools"].as_array().unwrap().len(), 17);
         assert_eq!(payload["provider"]["data_collection"], "deny");
         assert_eq!(payload["tool_choice"]["function"]["name"], "read_files");
         let calls = payload["messages"][2]["tool_calls"].as_array().unwrap();
         assert_eq!(calls[0]["function"]["name"], "read_files");
+        assert_eq!(calls[1]["function"]["name"], "str_replace");
+        assert_eq!(calls[2]["function"]["name"], "run_terminal_command");
         let read_args: Value =
             serde_json::from_str(calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
         assert_eq!(
@@ -803,6 +825,13 @@ mod tests {
         );
         assert!(tool_free["payload"].get("tools").is_none());
         assert_eq!(tool_free["tool_plan"]["enabled"], false);
+        assert_eq!(tool_free["payload"]["messages"][0]["role"], "system");
+        assert!(
+            tool_free["payload"]["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("You are Buffy, the coding agent behind Freebuff.")
+        );
     }
 
     #[test]

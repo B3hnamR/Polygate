@@ -163,6 +163,35 @@ pub(super) fn list(now: i64, rows: &[Value], prices: &Value) -> Option<Vec<Value
 mod tests {
     use super::*;
     #[test]
+    fn freebuff_inventory_efforts_availability_and_fallback_order() {
+        assert_eq!(DEFAULTS.models.len(), 20);
+        let wed = 1792558800000_i64;
+        let off_peak = json!({"availability":"off_peak_only","available":true});
+        assert_eq!(reopens(&off_peak, wed), Some(wed + 5 * HOUR));
+        for time in [wed + 5 * HOUR, wed + 3 * DAY, wed + 2 * DAY + 13 * HOUR] {
+            assert_eq!(reopens(&off_peak, time), None);
+        }
+        let paused = "google/gemini-3.8-flash";
+        let live = "deepseek/deepseek-v4-flash";
+        assert_eq!(resolve(paused, &[], wed), "google/gemini-3.1-flash-lite");
+        assert_eq!(
+            resolve("unknown/model", &[paused.into(), live.into()], wed),
+            live
+        );
+        let rows = list(wed, &[], &json!({})).unwrap();
+        let find = |id: &str| rows.iter().find(|m| m["id"] == id).unwrap();
+        assert_eq!(find(paused)["availableNow"], false);
+        assert_eq!(
+            find("z-ai/glm-5.3-flash")["efforts"],
+            json!(["low", "high", "max"])
+        );
+        assert_eq!(find("z-ai/glm-5.3-flash")["availableNow"], true);
+        for id in ["upstage/solar-pro4", "mimo/mimo-v2.5"] {
+            assert!(find(id)["efforts"].is_null());
+        }
+    }
+
+    #[test]
     fn weekday_boundaries() {
         let row = json!({"availability":"off_peak_only","available":true});
         assert_eq!(reopens(&row, 0), Some(10 * HOUR));
