@@ -649,18 +649,10 @@ pub async fn try_handle(
             }
             match req.send().await {
                 Ok(resp) if resp.status().is_success() => {
-                    let doc: Value = resp.json().await.unwrap_or(json!({}));
-                    let models: Vec<String> = doc
-                        .get("data")
-                        .or_else(|| doc.get("models"))
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|e| e.get("id").and_then(Value::as_str).or_else(|| e.as_str()).map(str::to_owned))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    Some(ok_json(json!({ "ok": true, "models": models })))
+                    Some(match super::native_catalog_sync::compatible_page::picker(resp).await {
+                        Ok(models) => ok_json(json!({"ok":true,"models":models})),
+                        Err(error) => ok_json(json!({"ok":false,"models":[],"error":error})),
+                    })
                 }
                 Ok(resp) => Some(ok_json(json!({
                     "ok": false,
