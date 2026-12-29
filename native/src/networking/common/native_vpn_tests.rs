@@ -93,6 +93,7 @@ fn builds_merged_psiphon_surfshark_and_usque_configs() {
     assert_eq!(cfg["EnableFeedbackUpload"], false);
 
     let sample_key = b64_std_32(&[0x42u8; 32]);
+    assert!(native_surfshark::parse_servers(&json!({"not":"a list"})).is_empty());
     let servers = native_surfshark::parse_servers(&json!([
         {
             "connectionName": "nl-ams.prod.surfshark.com",
@@ -108,6 +109,11 @@ fn builds_merged_psiphon_surfshark_and_usque_configs() {
             "country": "Netherlands",
             "countryCode": "NL",
             "location": "Duplicate"
+        },
+        {
+            "connectionName": "fr-par.prod.surfshark.com",
+            "pubKey": "short",
+            "country": "France"
         },
         {
             "connectionName": "bad.example.com",
@@ -126,14 +132,24 @@ fn builds_merged_psiphon_surfshark_and_usque_configs() {
     assert_eq!(servers[0]["id"], "de-fra");
     assert_eq!(servers[1]["id"], "nl-ams");
 
+    assert_eq!(servers[1]["country"], "Netherlands");
+    assert_eq!(servers[1]["countryCode"], "NL");
+    assert_eq!(servers[1]["location"], "Amsterdam");
+    assert_eq!(servers[1]["host"], "nl-ams.prod.surfshark.com");
+    assert_eq!(servers[1]["pubKey"], sample_key);
+    assert_eq!(servers[1]["load"].as_f64(), Some(25.0));
+
+    let client = b64_std_32(&[0x24; 32]);
     let ini = native_surfshark::build_surfshark_wireproxy_conf(
-        &sample_key,
+        &client,
         "10.14.0.2/16",
         &sample_key,
         "nl-ams.prod.surfshark.com",
         47400,
     )
     .unwrap();
+    assert!(ini.contains(&format!("PrivateKey = {client}")));
+    assert!(ini.contains(&format!("PublicKey = {sample_key}")));
     assert!(ini.contains("Address = 10.14.0.2/32"));
     assert!(ini.contains("DNS = 162.252.172.57"));
     assert!(ini.contains("MTU = 1280"));
