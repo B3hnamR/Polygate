@@ -520,26 +520,52 @@ function interpolateTemplate(str, vars) {
  * Regexes with lazy quantifiers stop at the first `\n})`, which is how a struct
  * with a multi-line `.annotate({...})` lost the fields after it.
  */
-function readBalanced(source, openIndex) {
-  const open = source[openIndex];
-  const close = open === "{" ? "}" : open === "(" ? ")" : "]";
-  let depth = 0;
-  let quote = null;
-  for (let i = openIndex; i < source.length; i++) {
+function scanQuotedEnd(source, index, quote) {
+  for (let i = index + 1; i < source.length; i++) {
+    if (source[i] === "\\") { i++; continue; }
+    if (source[i] === quote) return i + 1;
+  }
+  return source.length;
+}
+
+function scanTemplateEnd(source, index) {
+  for (let i = index + 1; i < source.length;) {
     const ch = source[i];
-    if (quote) {
-      if (ch === "\\") { i++; continue; }
-      if (ch === quote) quote = null;
+    if (ch === "\\") { i += 2; continue; }
+    if (ch === "`") return i + 1;
+    if (ch === "$" && source[i + 1] === "{") { i = scanBraceEnd(source, i + 1); if (i < 0) return -1; continue; }
+    i++;
+  }
+  return source.length;
+}
+
+function scanBraceEnd(source, openIndex) {
+  const closing = { "{": "}", "(": ")", "[": "]" };
+  const open = source[openIndex];
+  if (!closing[open]) return -1;
+  const stack = [open];
+  let i = openIndex + 1;
+  while (i < source.length && stack.length) {
+    const ch = source[i];
+    if (ch === '"' || ch === "'") { i = scanQuotedEnd(source, i, ch); continue; }
+    if (ch === "`") { i = scanTemplateEnd(source, i); if (i < 0) return -1; continue; }
+    if (ch === "/" && source[i + 1] === "/") { i += 2; while (i < source.length && source[i] !== "\n") i++; continue; }
+    if (ch === "/" && source[i + 1] === "*") { i += 2; while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) i++; i += 2; continue; }
+    if (closing[ch]) { stack.push(ch); i++; continue; }
+    if (ch === "}" || ch === ")" || ch === "]") {
+      if (closing[stack[stack.length - 1]] === ch) stack.pop();
+      else return -1;
+      i++;
       continue;
     }
-    if (ch === '"' || ch === "'" || ch === "`") { quote = ch; continue; }
-    if (ch === open) depth++;
-    else if (ch === close) {
-      depth--;
-      if (depth === 0) return source.slice(openIndex, i + 1);
-    }
+    i++;
   }
-  return null;
+  return stack.length === 0 ? i : -1;
+}
+
+function readBalanced(source, openIndex) {
+  const end = scanBraceEnd(source, openIndex);
+  return end < 0 ? null : source.slice(openIndex, end);
 }
 
 // Every source file fetched for the current release, joined. Cross-file schema
@@ -680,9 +706,295 @@ function readArrowExpression(source, start) {
     if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
     if ('([{'.includes(ch)) depth++;
     else if (')]}'.includes(ch)) depth--;
-    else if (ch === '\n' && depth === 0 && /^\s*(?:export\s+)?(?:const|let|var|function|class|type|interface)\b/.test(source.slice(i + 1))) return source.slice(begin, i).trim();
+    else if (ch === '\n' && depth === 0) {
+      const next = (source.slice(i + 1).match(/^\s*(\S)/) || [])[1] || '';
+      const prev = source.slice(begin, i).trimEnd();
+      const continues = /^[?:.+\-*/%&|^=<>),]/.test(next) || /[?:.+\-*/%&|^=(<,]/.test(prev.slice(-2));
+      if (!continues) return prev;
+    }
   }
   return source.slice(begin).trim();
+}
+
+// Remove comments from a source expression without touching string/template
+// literals, so description arrays can contain explanatory comments.
+function stripExpressionComments(text) {
+  let out = "";
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      out += ch;
+      if (ch === "\\") { out += text[++i] || ""; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") { quote = ch; out += ch; continue; }
+    if (ch === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      i++;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function stripOuterParens(expr) {
+  let text = expr.trim();
+  while (text.startsWith("(")) {
+    const balanced = readBalanced(text, 0);
+    if (!balanced || balanced.length !== text.length) break;
+    text = text.slice(1, -1).trim();
+  }
+  return text;
+}
+
+function splitTopLevelTernary(expr) {
+  let depth = 0;
+  let quote = null;
+  let question = -1;
+  let nested = 0;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (quote) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") { quote = ch; continue; }
+    if (ch === "(" || ch === "[" || ch === "{") { depth++; continue; }
+    if (ch === ")" || ch === "]" || ch === "}") { depth--; continue; }
+    if (depth !== 0) continue;
+    if (question < 0) {
+      if (ch === "?" && expr[i + 1] !== "." && expr[i + 1] !== "?") { question = i; nested = 1; }
+      continue;
+    }
+    if (ch === "?") nested++;
+    else if (ch === ":") {
+      nested--;
+      if (nested === 0) {
+        return {
+          cond: expr.slice(0, question).trim(),
+          thenExpr: expr.slice(question + 1, i).trim(),
+          elseExpr: expr.slice(i + 1).trim(),
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function splitTopLevelJoin(expr) {
+  let depth = 0;
+  let quote = null;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (quote) {
+      if (ch === "\\") { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") { quote = ch; continue; }
+    if (ch === "(" || ch === "[" || ch === "{") { depth++; continue; }
+    if (ch === ")" || ch === "]" || ch === "}") { depth--; continue; }
+    if (depth === 0 && expr.startsWith(".join(", i)) {
+      const args = readBalanced(expr, i + 5);
+      if (!args) return null;
+      if (expr.slice(i + 5 + args.length).trim() !== "") return null;
+      return { recv: stripOuterParens(expr.slice(0, i)), args: args.slice(1, -1).trim() };
+    }
+  }
+  return null;
+}
+
+function readFullStringExpression(expr) {
+  const text = expr.trim();
+  const quote = text[0];
+  if (quote !== '"' && quote !== "'" && quote !== "`") return null;
+  let i = 1;
+  for (; i < text.length; i++) {
+    if (text[i] === "\\") { i++; continue; }
+    if (text[i] === quote) break;
+  }
+  if (i !== text.length - 1) return null;
+  return { quote, text: unescapeLiteral(text.slice(1, -1)) };
+}
+
+// Evaluate the small expression subset upstream uses for tool descriptions:
+// literals, templates, arrays/spreads, ternaries, and `.join(...)`. Unknown
+// identifiers are left undefined so a runtime flag falls back to its default
+// branch (the non-Code-Mode registration shape).
+function evalDescriptionExpression(expr, env, vars, depth = 0) {
+  if (depth > 24) return undefined;
+  const text = stripOuterParens(stripExpressionComments(String(expr || "")).trim());
+  if (!text) return undefined;
+  if (text === "true") return true;
+  if (text === "false") return false;
+  if (/^-?\d[\d_]*$/.test(text)) return Number(text.replace(/_/g, ""));
+
+  const join = splitTopLevelJoin(text);
+  if (join) {
+    const recv = evalDescriptionExpression(join.recv, env, vars, depth + 1);
+    if (!Array.isArray(recv)) return undefined;
+    const sep = evalDescriptionExpression(join.args, env, vars, depth + 1);
+    if (sep !== undefined && typeof sep !== "string") return undefined;
+    return recv.map((part) => String(part)).join(sep === undefined ? "" : sep);
+  }
+
+  const ternary = splitTopLevelTernary(text);
+  if (ternary) {
+    const cond = evalDescriptionExpression(ternary.cond, env, vars, depth + 1);
+    return evalDescriptionExpression(cond ? ternary.thenExpr : ternary.elseExpr, env, vars, depth + 1);
+  }
+
+  const literal = readFullStringExpression(text);
+  if (literal) {
+    return literal.quote === "`"
+      ? interpolateTemplate(literal.text, { ...(vars || {}), ...(env || {}) })
+      : literal.text;
+  }
+
+  if (text.startsWith("[")) {
+    const balanced = readBalanced(text, 0);
+    if (!balanced || balanced.length !== text.length) return undefined;
+    const parts = [];
+    for (const item of splitTopLevel(text.slice(1, -1))) {
+      const part = stripExpressionComments(item).trim();
+      if (!part) continue;
+      if (part.startsWith("...")) {
+        const spread = evalDescriptionExpression(part.slice(3), env, vars, depth + 1);
+        if (!Array.isArray(spread)) return undefined;
+        parts.push(...spread);
+      } else {
+        const value = evalDescriptionExpression(part, env, vars, depth + 1);
+        if (value === undefined || value === null) return undefined;
+        parts.push(value);
+      }
+    }
+    return parts;
+  }
+
+  if (/^[A-Za-z_$][\w$]*$/.test(text)) {
+    if (env && Object.prototype.hasOwnProperty.call(env, text)) return env[text];
+    if (vars && Object.prototype.hasOwnProperty.call(vars, text)) return vars[text];
+  }
+  return undefined;
+}
+
+function parseDescriptionParams(text) {
+  return splitTopLevel(text).map((part) => {
+    const nameMatch = part.match(/^([A-Za-z_$][\w$]*)/);
+    if (!nameMatch) return null;
+    let depth = 0, quote = null, defaultExpr = null;
+    for (let i = nameMatch[0].length; i < part.length; i++) {
+      const ch = part[i];
+      if (quote) {
+        if (ch === "\\") { i++; continue; }
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === "`") { quote = ch; continue; }
+      if (ch === "(" || ch === "[" || ch === "{") { depth++; continue; }
+      if (ch === ")" || ch === "]" || ch === "}") { depth--; continue; }
+      if (depth === 0 && ch === "=" && part[i - 1] !== "=" && part[i + 1] !== ">" && part[i + 1] !== "=") {
+        defaultExpr = part.slice(i + 1).trim();
+        break;
+      }
+    }
+    return { name: nameMatch[1], defaultExpr };
+  }).filter(Boolean);
+}
+
+function findDescriptionDeclaration(source) {
+  const match = /(?:^|\n)\s*(?:export\s+)?const\s+description\s*=/.exec(source);
+  if (!match) return null;
+  let i = match.index + match[0].length;
+  while (/\s/.test(source[i] || "")) i++;
+  if (source[i] === "(") {
+    const paramsText = readBalanced(source, i);
+    if (paramsText) {
+      let after = i + paramsText.length;
+      while (/\s/.test(source[after] || "")) after++;
+      if (source.startsWith("=>", after)) {
+        const body = readArrowExpression(source, after + 2);
+        return { params: parseDescriptionParams(paramsText.slice(1, -1)), body: stripExpressionComments(body) };
+      }
+    }
+  } else {
+    const single = source.slice(i).match(/^([A-Za-z_$][\w$]*)\s*=>/);
+    if (single) {
+      const body = readArrowExpression(source, i + single[0].length);
+      return { params: [{ name: single[1], defaultExpr: null }], body: stripExpressionComments(body) };
+    }
+  }
+  const body = readArrowExpression(source, i);
+  return { params: [], body: stripExpressionComments(body) };
+}
+
+// Read the top-level `description` property from `editor.add({ ... })`, not
+// the nested Code Mode description inside its `options` ternary.
+function findRegistrationDescription(source) {
+  const re = /(?:editor|draft)\.add\(\s*\{/g;
+  let match;
+  while ((match = re.exec(source))) {
+    const brace = source.indexOf("{", match.index);
+    const block = readBalanced(source, brace);
+    if (!block) continue;
+    for (const rawPart of splitTopLevel(block.slice(1, -1))) {
+      const part = stripExpressionComments(rawPart).trim();
+      if (!part) continue;
+      if (/^description\s*,?$/.test(part)) return { expr: "description" };
+      const prop = part.match(/^description\s*:\s*([\s\S]+)$/);
+      if (prop) return { expr: prop[1].trim() };
+    }
+  }
+  return null;
+}
+
+function evaluateDescriptionFromSource(source, vars) {
+  const declaration = findDescriptionDeclaration(source);
+  const registration = findRegistrationDescription(source);
+  if (!declaration && !registration) return null;
+  const baseEnv = { ...(vars || {}) };
+  const regExpr = registration ? registration.expr.trim() : "";
+  const helperCall = regExpr.match(/^description\s*\(/);
+
+  if (declaration && (regExpr === "description" || helperCall)) {
+    const env = { ...baseEnv };
+    const argsText = helperCall ? readBalanced(regExpr, regExpr.indexOf("(")) : null;
+    const args = argsText ? splitTopLevel(argsText.slice(1, -1)) : [];
+    for (let i = 0; i < declaration.params.length; i++) {
+      const param = declaration.params[i];
+      let value = i < args.length ? evalDescriptionExpression(args[i], env, vars) : undefined;
+      if ((value === undefined || value === null) && param.defaultExpr) {
+        value = evalDescriptionExpression(param.defaultExpr, env, vars);
+      }
+      if (value === undefined || value === null) {
+        if (baseEnv[param.name] !== undefined) value = baseEnv[param.name];
+        else value = false;
+      }
+      env[param.name] = value;
+    }
+    const result = evalDescriptionExpression(declaration.body, env, vars);
+    return typeof result === "string" && result.length > 0 ? result : null;
+  }
+
+  if (regExpr) {
+    const result = evalDescriptionExpression(regExpr, baseEnv, vars);
+    if (typeof result === "string" && result.length > 0) return result;
+  }
+  if (declaration && declaration.params.length === 0 && !regExpr) {
+    const result = evalDescriptionExpression(declaration.body, baseEnv, vars);
+    if (typeof result === "string" && result.length > 0) return result;
+  }
+  return null;
 }
 
 function expandSchemaHelper(name, argsText, source, vars) {
@@ -1032,7 +1344,9 @@ function extractToolFromSource(source, fallbackName) {
   //    (b) exported template/string literal
   //    (c) a `description` key inside `editor.add({ ... })`
   let description = null;
-  const builderMatch = source.match(
+  const evaluated = evaluateDescriptionFromSource(source, vars);
+  if (evaluated) description = evaluated;
+  const builderMatch = description ? null : source.match(
     /const\s+description\s*=\s*(?:\([^)]*\)\s*=>\s*)?\[([\s\S]*?)\]\.join\(\s*(?:"([^"]*)"|'([^']*)')\s*\)/m
   );
   const litRe = /"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|`((?:[^`\\]|\\.)*)`/g;

@@ -92,7 +92,7 @@ async function request(lane: 'chat' | 'responses', stream: boolean, wire: string
 
 for (const lane of ['chat', 'responses'] as const) for (const stream of [false, true]) {
   const wireCall = lane === 'chat' ? chatCall : responseCall;
-  for (const contract of ['absent', 'none', 'object-none', 'placeholder', 'unknown'] as const) {
+  for (const contract of ['absent', 'none', 'object-none', 'unknown'] as const) {
     test(`${lane} ${stream ? 'stream' : 'collected'} rejects ${contract} tool calls without exposing arguments`, async () => {
       const extra = contract === 'absent' ? {} : { tools: [tool('read')], ...(contract === 'none' ? { tool_choice: 'none' } : contract === 'object-none' ? { tool_choice: { type: 'none' } } : {}) };
       const name = contract === 'none' || contract === 'object-none' ? 'read_client' : contract === 'unknown' ? 'unoffered' : 'read';
@@ -103,6 +103,28 @@ for (const lane of ['chat', 'responses'] as const) for (const stream of [false, 
       expect(r.text).not.toContain('arguments');
       expect(r.payloads).toHaveLength(1);
       expect(r.payloads[0].tools.some((t: any) => (t.name || t.function?.name) === 'read')).toBe(true);
+    });
+  }
+
+  test(`${lane} ${stream ? 'stream' : 'collected'} accepts canonical placeholder calls when the client offered the name under an alias`, async () => {
+    const r = await request(lane, stream, wireCall('read'), { tools: [tool('read')] });
+    expect(r.status).toBe(200);
+    const calls = stream ? events(r.text).flatMap(e => e.choices?.flatMap((c: any) => c.delta?.tool_calls || []) || []) : JSON.parse(r.text).choices[0].message.tool_calls;
+    expect(calls.find((c: any) => c.function?.name)?.function.name).toBe('read');
+    expect(calls.map((c: any) => c.function?.arguments || '').join('')).toBe('{"value":"fixture"}');
+    expect(r.text).not.toContain('upstream_tool_error');
+    const wireNames = r.payloads[0].tools.map((t: any) => t.name || t.function?.name);
+    expect(wireNames).toContain('read_client');
+    expect(wireNames).toContain('read');
+  });
+
+  for (const tool_choice of ['none', { type: 'none' }]) {
+    test(`${lane} ${stream ? 'stream' : 'collected'} rejects canonical placeholder calls under tool_choice none`, async () => {
+      const r = await request(lane, stream, wireCall('read'), { tools: [tool('read')], tool_choice });
+      expect(r.status).toBe(502);
+      expect(JSON.parse(r.text).error.type).toBe('upstream_tool_error');
+      expect(r.text).not.toContain('call-fixture');
+      expect(r.text).not.toContain('arguments');
     });
   }
 
@@ -246,6 +268,17 @@ test('forced tool choices reject a different offered tool in either upstream lan
     });
     expect(r.status).toBe(502);
     expect(JSON.parse(r.text).error.type).toBe('upstream_tool_error');
+  }
+});
+
+test('forced aliased tools reject canonical placeholder calls in either upstream lane', async () => {
+  for (const lane of ['chat', 'responses'] as const) for (const stream of [false, true]) {
+    const r = await request(lane, stream, lane === 'chat' ? chatCall('read') : responseCall('read'), {
+      tools: [tool('read')], tool_choice: { type: 'function', function: { name: 'read' } },
+    });
+    expect(r.status).toBe(502);
+    expect(JSON.parse(r.text).error.type).toBe('upstream_tool_error');
+    expect(r.text).not.toContain('call-fixture');
   }
 });
 
