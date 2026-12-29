@@ -23,6 +23,9 @@ const H2_ENDPOINTS: &[&str] = &["162.159.198.183", "162.159.198.2"];
 const DEFAULT_SPLIT: &str = "64:2:2048";
 const ROUTE_ID: &str = "warp";
 
+#[path="lifecycle.rs"]
+mod lifecycle;
+
 struct WarpTunnel {
     port: u16,
     index: usize,
@@ -44,6 +47,7 @@ struct WarpState {
     progress_message: String,
     rr: usize,
     epoch: u64,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
     #[cfg(test)]
     test_port: Option<u16>,
 }
@@ -61,6 +65,7 @@ impl Default for WarpState {
             progress_message: "WARP is idle".to_owned(),
             rr: 0,
             epoch: 0,
+            cancel: None,
             #[cfg(test)]
             test_port: None,
         }
@@ -314,14 +319,7 @@ async fn start_one_tunnel(
 
 pub(super) fn stop_all_sync() {
     if let Ok(mut rt) = runtime().lock() {
-        rt.epoch = rt.epoch.wrapping_add(1);
-        for (_, mut t) in rt.tunnels.drain() {
-            if let Some(mut c) = t.child.take() {
-                let _ = c.start_kill();
-            }
-        }
-        rt.egress = None;
-        rt.state = "disconnected".to_owned();
+        rt.stop();
     }
 }
 
@@ -375,20 +373,10 @@ pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
             json!({"ok":false, "installed":false, "binary":binary, "error":reason}),
         ),
     };
-    if let Ok(mut rt) = runtime().lock() {
-        if rt.busy {
-            return (
-                409,
-                json!({ "ok": false, "error": "WARP setup is already running" }),
-            );
-        }
-        rt.busy = true;
-        rt.last_error.clear();
-        rt.state = "connecting".to_owned();
-    }
-    if fresh {
-        stop_all_sync();
-    }
+    let Some((setup, mut cancelled))=lifecycle::Setup::begin(fresh) else {
+        return (409,json!({"ok":false,"error":"WARP setup is already running"}));
+    };
+    let stopped=|| (409,json!({"ok":false,"error":"WARP setup was cancelled"}));
     let pool = settings
         .pointer("/warp/pool")
         .and_then(Value::as_u64)
@@ -409,6 +397,7 @@ pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
     let mut first_err: Option<String> = None;
     let mut connected_count = 0usize;
     for i in 0..pool {
+        if !setup.current() {return stopped();}
         let already = runtime()
             .lock()
             .ok()
@@ -441,7 +430,12 @@ pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
                 "registering",
                 &format!("Registering WARP identity {}/{pool}…", i + 1),
             );
-            if let Err(e) = register_identity(&helper, &file).await {
+            let registration=tokio::select! {
+                biased;
+                _=&mut cancelled=>return stopped(),
+                result=register_identity(&helper,&file)=>result,
+            };
+            if let Err(e) = registration {
                 if first_err.is_none() {
                     first_err = Some(e);
                 }
@@ -456,13 +450,20 @@ pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
             "starting",
             &format!("Starting WARP tunnel {}/{pool} on port {port}…", i + 1),
         );
-        match start_one_tunnel(&helper, &file, i, port, &preferred_ep, &split_mode).await {
+        let launch=tokio::select! {
+            biased;
+            _=&mut cancelled=>return stopped(),
+            result=start_one_tunnel(&helper,&file,i,port,&preferred_ep,&split_mode)=>result,
+        };
+        match launch {
             Ok(tunnel) => {
                 if let Ok(mut rt) = runtime().lock() {
+                    if !setup.owns(&rt) {return stopped();}
                     if rt.egress.is_none() {
                         rt.egress = tunnel.egress.clone();
                     }
                     rt.tunnels.insert(port, tunnel);
+                    lifecycle::monitor(rt.epoch,port);
                     rt.state = "connected".to_owned();
                 }
                 connected_count += 1;
@@ -476,7 +477,8 @@ pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
     }
 
     if let Ok(mut rt) = runtime().lock() {
-        rt.busy = false;
+        if !setup.owns(&rt) {return stopped();}
+        connected_count=rt.tunnels.len();
         if connected_count == 0 {
             rt.state = "error".to_owned();
             rt.last_error = first_err
@@ -500,14 +502,20 @@ pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
             }),
         );
     }
+    let _publication=lifecycle::publication();
+    // The requested base port may already belong to a different process.
+    let port=runtime().lock().ok().filter(|rt|setup.owns(rt))
+        .and_then(|rt|rt.tunnels.keys().copied().min());
+    let Some(port)=port else{return stopped()};
     ensure_managed_route(
         &state.backend.state_dir,
         ROUTE_ID,
         "Cloudflare WARP",
-        &format!("socks5://127.0.0.1:{base}"),
+        &format!("socks5://127.0.0.1:{port}"),
         true,
         false,
     );
+    drop(setup);
     let fresh_s = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let mut doc = status(&fresh_s);
     if let Some(o) = doc.as_object_mut() {
@@ -518,6 +526,7 @@ pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
 }
 
 pub fn disconnect(state: &StandaloneState) -> Value {
+    let _publication=lifecycle::publication();
     stop_all_sync();
     set_progress(0, "idle", "WARP is disconnected");
     let fresh = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
