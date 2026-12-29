@@ -198,6 +198,10 @@ pub fn open_backup(raw_envelope: &str, passphrase: &str) -> Result<Value, &'stat
         .open_in_place(nonce, aead::Aad::empty(), &mut ciphertext)
         .map_err(|_| "bad_passphrase")?;
     let parsed: Value = serde_json::from_slice(plain).map_err(|_| "invalid_settings")?;
+    validated_settings(parsed)
+}
+
+pub(super) fn validated_settings(parsed: Value) -> Result<Value, &'static str> {
     let obj = parsed.as_object().ok_or("invalid_settings")?;
     if obj.contains_key("__proto__")
         || obj.contains_key("constructor")
@@ -222,6 +226,24 @@ pub fn open_backup(raw_envelope: &str, passphrase: &str) -> Result<Value, &'stat
         || !has_unique_ids(keys, "id")
     {
         return Err("duplicate_ids");
+    }
+    // Earlier v2 dashboards wrote only the hub switches until the first server was added.
+    if let Some(hub) = obj.get("mcp") {
+        let hub = hub.as_object().ok_or("invalid_mcp")?;
+        if let Some(rows) = hub.get("servers") {
+            let servers = rows.as_array().ok_or("invalid_mcp")?;
+            if !has_unique_ids(servers, "id")
+                || !has_unique_ids(servers, "name")
+                || servers.iter().any(|server| {
+                    !matches!(server["transport"].as_str(), Some("http" | "sse" | "stdio"))
+                        || ["id", "name"]
+                            .iter()
+                            .any(|k| server[*k].as_str().is_none_or(|v| v.trim().is_empty()))
+                })
+            {
+                return Err("invalid_mcp");
+            }
+        }
     }
     Ok(parsed)
 }

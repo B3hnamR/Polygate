@@ -272,3 +272,32 @@ async fn restored_idle_surfshark_stays_selected_without_dispatching_direct() {
         }
     }
 }
+
+#[test]
+fn restore_validates_mcp_identities_and_keeps_local_programs_for_old_backups() {
+    let source = json!({"providers":[],"keys":[],"routes":[{"id":"direct"}]});
+    let open = |s: &Value| {
+        let blob = backup_service::create_backup(s, PASS, "test").unwrap();
+        backup_service::open_backup(blob["content"].as_str().unwrap(), PASS)
+    };
+    let local = json!({"id":"local","name":"local","enabled":false,"transport":"stdio","command":"must-not-run"});
+    let current = json!({"mcp":{"enabled":false,"builtin":true,"servers":[local]}});
+    let mut previous = open(&source).unwrap();
+    super::super::backup_access::preserve_local(&mut previous, &current, false);
+    assert_eq!(previous["mcp"]["servers"], json!([local]));
+    let mut invalid = source.clone();
+    for hub in [
+        Value::Null,
+        json!({"servers":{}}),
+        json!({"servers":[null]}),
+        json!({"servers":[{"id":"s","name":"s","transport":"unknown"}]}),
+        json!({"servers":[local,local]}),
+    ] {
+        invalid["mcp"] = hub;
+        assert_eq!(backup_service::validated_settings(invalid.clone()), Err("invalid_mcp"));
+    }
+    invalid["mcp"] = json!({"enabled":true});
+    assert_eq!(backup_service::validated_settings(invalid.clone()).unwrap()["mcp"], invalid["mcp"]);
+    invalid["routes"] = json!([{"id":"direct"},{"id":"direct"}]);
+    assert_eq!(backup_service::validated_settings(invalid), Err("duplicate_ids"));
+}
