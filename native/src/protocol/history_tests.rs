@@ -256,3 +256,86 @@ fn anthropic_content_blocks_stay_contiguous_across_parallel_tools() {
         }
     }
 }
+
+#[test]
+fn structured_schema_file_parts_and_explicit_tool_preferences() {
+    let chat=normalize("anthropic",json!({"model":"fixture","messages":[{"role":"user","content":"hi"}],"tool_choice":{"type":"none","disable_parallel_tool_use":true}})).ok().unwrap();
+    assert_eq!(chat["tool_choice"], "none");
+    assert_eq!(chat["parallel_tool_calls"], false);
+    let convert = |part: Value| {
+        normalize(
+            "responses",
+            json!({"model":"fixture","input":[{"role":"user","content":[part]}],"text":{"format":{"type":"json_schema","name":"answer","schema":{"type":"object"},"strict":true}}}),
+        )
+    };
+    let chat = convert(
+        json!({"type":"input_file","file_data":"data:text/plain;base64,QQ==","filename":"a.txt"}),
+    )
+    .ok()
+    .unwrap();
+    assert_eq!(
+        chat["messages"][0]["content"],
+        json!([{"type":"file","file":{"file_data":"data:text/plain;base64,QQ==","filename":"a.txt"}}])
+    );
+    assert_eq!(
+        chat["response_format"],
+        json!({"type":"json_schema","json_schema":{"name":"answer","schema":{"type":"object"},"strict":true}})
+    );
+    for part in [
+        json!({"type":"input_image","file_id":"file-1"}),
+        json!({"type":"input_file","file_url":"https://fixture.invalid/a"}),
+        json!({"type":"unknown"}),
+    ] {
+        assert!(matches!(
+            convert(part),
+            Err(super::input::Issue::Invalid(_))
+        ));
+    }
+}
+
+#[test]
+fn deferred_ids_and_original_tool_names_survive_parallel_streams() {
+    let args = json!({"filePath":"a"});
+    let first =
+        json!({"tool_calls":[{"index":0,"function":{"name":"read","arguments":args.to_string()}}]});
+    let last = json!({"tool_calls":[{"index":0,"id":"real_call_42"}]});
+    let events = stream(
+        Format::Anthropic,
+        vec![first.clone(), last.clone()],
+        "tool_calls",
+    );
+    let start = events
+        .iter()
+        .find(|e| e["type"] == "content_block_start")
+        .unwrap();
+    assert_eq!(start["content_block"]["name"], "read");
+    assert_eq!(start["content_block"]["id"], "real_call_42");
+    let delta = events
+        .iter()
+        .find(|e| e["delta"]["type"] == "input_json_delta")
+        .unwrap();
+    assert_eq!(delta["delta"]["partial_json"], args.to_string());
+    let second = json!({"tool_calls":[{"index":1,"id":"second","function":{"name":"write","arguments":"{}"}}]});
+    let events = stream(Format::Responses, vec![first, second, last], "tool_calls");
+    let added = events
+        .iter()
+        .filter(|e| e["type"] == "response.output_item.added")
+        .collect::<Vec<_>>();
+    assert_eq!(added.len(), 2);
+    for (i, id) in ["real_call_42", "second"].into_iter().enumerate() {
+        assert_eq!(added[i]["output_index"], i);
+        assert_eq!(added[i]["item"]["call_id"], id);
+    }
+    let shell = json!({"command":"pwd","workdir":"/project"});
+    let calls = json!([{"id":"a","function":{"name":"read","arguments":args.to_string()}},{"id":"b","function":{"name":"shell","arguments":shell.to_string()}}]);
+    let converted = Format::Anthropic
+        .convert(
+            &json!({"choices":[{"message":{"tool_calls":calls},"finish_reason":"tool_calls"}]}),
+            "fixture",
+        )
+        .unwrap();
+    for (i, (name, input)) in [("read", args), ("shell", shell)].into_iter().enumerate() {
+        assert_eq!(converted["content"][i]["name"], name);
+        assert_eq!(converted["content"][i]["input"], input);
+    }
+}

@@ -202,3 +202,15 @@ async fn raw_text_and_optional_tools_keep_bytes() {
         assert_eq!(pipe(s, 1, tools).await, s);
     }
 }
+
+#[test]
+fn forced_custom_tool_survives_core_trimming() {
+    let tools: Vec<serde_json::Value> = ["read", "custom", "other"]
+        .into_iter()
+        .map(|name| json!({"type":"function","function":{"name":name}}))
+        .collect();
+    let choice = json!({"type":"function","function":{"name":"custom"}});
+    let trimmed = super::core_only_chat(&json!({"tools":tools,"tool_choice":choice})).unwrap();
+    assert_eq!(trimmed["tools"], json!(&tools[..2]));
+    assert_eq!(trimmed["tool_choice"], choice);
+}
