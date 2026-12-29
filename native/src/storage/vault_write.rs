@@ -115,3 +115,14 @@ fn atomic_install_replaces_complete_file_without_temporary_siblings() {
     assert_eq!(std::fs::read(&path).unwrap(), br#"{"a":2}"#);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn failed_vault_file_replacement_preserves_directory_and_removes_candidate() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("destination");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("original"), b"keep").unwrap();
+    assert!(install(&target, b"candidate", true).is_err());
+    assert_eq!(fs::read(target.join("original")).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}

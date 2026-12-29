@@ -542,3 +542,24 @@ async fn incomplete_compatible_pages_cannot_retire_models_and_picker_bounds_are_
     }
     task.abort();
 }
+
+#[test]
+fn bulk_deletion_invalidates_pending_checks_and_allows_new_discovery() {
+    let models = ModelRegistry::default();
+    let row = ModelRecord {
+        id: "removed/model".into(),
+        provider_id: "removed".into(),
+        upstream_id: "model".into(),
+        ..Default::default()
+    };
+    models.upsert(row.clone());
+    let old = models.refreshes.begin("removed");
+    assert_eq!(models.remove_provider("removed"), 1);
+    let insert = || Ok(models.replace_catalog("removed", vec![row.clone()]));
+    assert_eq!(old.publish(insert).unwrap(), 0);
+    models.record_probe(&row.id, 200, 1, true, None, 2);
+    assert!(models.get(&row.id).is_none());
+    let fresh = models.refreshes.begin("removed");
+    assert_eq!(fresh.publish(insert).unwrap(), 1);
+    assert_eq!(models.get(&row.id).unwrap().state, ModelState::Unchecked);
+}
