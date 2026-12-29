@@ -88,10 +88,17 @@ pub(super) fn client(
 }
 
 pub(super) fn saved(state: &StandaloneState, id: &str) -> Result<Client, String> {
-    if crate::storage::load_settings(&state.backend.state_dir).is_none_or(|s|s["mcp"]["enabled"]==false){
+    let settings = crate::storage::load_settings(&state.backend.state_dir).ok_or("Cannot load MCP settings")?;
+    if settings["mcp"]["enabled"]==false{
         return Err("Turn the MCP hub on before reconnecting".into());
     }
-    let entry = state.mcp.server_entry(id).ok_or("missing MCP server")?;
+    if state.mcp.server_entry(id).is_none() {
+        let saved=settings["mcp"]["servers"].as_array().and_then(|rows|rows.iter().find(|row|row["id"]==id))
+            .ok_or("missing MCP server")?;
+        let entry:super::mcp_hub::McpServerEntry=serde_json::from_value(saved.clone()).map_err(|_|"Invalid saved MCP server")?;
+        state.mcp.restore_missing(entry)?;
+    }
+    let entry = state.mcp.server_entry(id).filter(|e|e.enabled).ok_or("MCP server disabled")?;
     client(state, entry.url.as_deref(), entry.route_id.as_deref())
 }
 

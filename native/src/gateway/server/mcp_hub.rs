@@ -148,6 +148,17 @@ impl McpHub {
         }
     }
 
+    // A reconnect may race a dashboard edit. Never replace a live revision
+    // with an earlier copy loaded from storage.
+    pub(super) fn restore_missing(&self, entry:McpServerEntry)->Result<(),String>{
+        let mut g=self.inner.lock().map_err(|_|"MCP hub unavailable")?;
+        if !entry.enabled || g.servers.contains_key(&entry.id){
+            return Err("MCP server changed or disabled".into());
+        }
+        g.servers.insert(entry.id.clone(),Arc::new(entry));
+        Ok(())
+    }
+
     pub fn upsert_server(&self, entry: McpServerEntry) {
         if let Ok(mut g) = self.inner.lock() {
             g.refreshes.remove(&entry.id);

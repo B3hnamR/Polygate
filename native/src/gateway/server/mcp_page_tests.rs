@@ -138,3 +138,62 @@ async fn blocked_mcp_catalog_is_cancelled_by_new_refresh_address_change_or_disab
         assert_eq!(result["content"][0]["text"], "new");
     }
 }
+
+#[tokio::test]
+async fn dashboard_reconnect_recovers_missing_enabled_http_server_and_never_overrides_disable() {
+    let f = crate::gateway::native_protocol_tests::fixture().await;
+    let base = serve(Router::new().route(
+        "/",
+        post(|Json(req): Json<Value>| async move {
+            let result = match req["method"].as_str() {
+                Some("tools/list") => json!({"tools":[{"name":"where"}]}),
+                Some("tools/call") => json!({"content":[{"type":"text","text":"restored"}]}),
+                _ => json!({}),
+            };
+            Json(json!({"jsonrpc":"2.0","id":req["id"],"result":result}))
+        }),
+    ))
+    .await;
+    let server = entry(base);
+    let save = |enabled: bool| {
+        let mut saved = server.clone();
+        saved.enabled = enabled;
+        crate::storage::update_settings(&f.state_dir, |s| {
+            s["mcp"] = json!({"enabled":true,"servers":[saved]});
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .unwrap();
+    };
+    let reconnect = || {
+        f.client
+            .post(format!("{}/admin/mcp/servers/reconnect", f.base))
+            .bearer_auth("synthetic")
+            .json(&json!({"id":"fixture"}))
+            .send()
+    };
+    save(false);
+    assert_eq!(reconnect().await.unwrap().status(), 400);
+    assert!(f.state.mcp.server_entry("fixture").is_none());
+    save(true);
+    let result = reconnect()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(result["status"]["state"], "ready", "{result}");
+    let recovered = f.state.mcp.server_entry("fixture").unwrap();
+    let answer = call_entry_tool(&f.client, &recovered, "where", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(answer["content"][0]["text"], "restored");
+    f.state.mcp.upsert_server(McpServerEntry {
+        enabled: false,
+        ..recovered
+    });
+    assert_eq!(reconnect().await.unwrap().status(), 400);
+    assert!(!f.state.mcp.server_entry("fixture").unwrap().enabled);
+}
