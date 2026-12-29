@@ -16,6 +16,19 @@ pub(super) struct Events {
 
 impl Events {
     fn emit(&mut self) -> io::Result<()> {
+        // A sentinel after content ends the response even if the socket stays open.
+        if self.received
+            && self
+                .pending
+                .trim_ascii()
+                .strip_prefix(b"data:")
+                .is_some_and(|s| s.trim_ascii() == b"[DONE]")
+        {
+            self.pending.clear();
+            finish(&mut self.output, !self.ids.is_empty());
+            self.terminal = true;
+            return Ok(());
+        }
         let frame = block(&String::from_utf8_lossy(&self.pending), &mut self.ids);
         self.pending.clear();
         if self.output.len().saturating_add(frame.output.len()) > MAX_OUTPUT {

@@ -152,3 +152,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "web_reader_tests.rs"]
+mod web_reader_tests;
