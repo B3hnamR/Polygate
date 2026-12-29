@@ -349,3 +349,30 @@ async fn qwenwork_and_workbuddy_oauth_balance_refresh_and_import_work_over_loopb
     assert_eq!(acct_str["subscription"]["tier"], json!("pro"));
     assert_eq!(acct_str["subscription"]["auto_renew"], json!(true));
 }
+
+#[test]
+fn qwen_explicit_quota_is_authoritative_and_projection_excludes_identity() {
+    use super::native_qw_wb_hubs::{apply_qwen_context_update as apply, numeric_fields};
+    let mut acct = serde_json::Map::new();
+    acct.insert("credits".into(), json!(5));
+    let before = acct.clone();
+    apply(&mut acct, &json!({"quota":{"remaining":"bad","available":9,"exceeded":true}}));
+    assert_eq!(acct, before);
+    apply(&mut acct, &json!({"quota":{"exceeded":true}}));
+    assert_eq!(acct["credits"], 0.0);
+    assert_eq!(acct["exceeded"], true);
+    assert_eq!(acct["history"][0]["delta"], -5.0);
+    apply(&mut acct, &json!({"quota":{"remaining":0,"available":9}}));
+    assert_eq!(acct["history"].as_array().unwrap().len(), 1);
+    assert_eq!(acct["credits"], 0.0);
+    let mut fresh = serde_json::Map::new();
+    apply(&mut fresh, &json!({"quota":{"available":7,"exceeded":true}}));
+    assert_eq!(fresh["credits"], 7.0);
+    assert_eq!(fresh["exceeded"], true);
+    assert!(!fresh.contains_key("history"));
+    assert_eq!(numeric_fields(&json!({"balance":"2","used":0,"secret":1})), json!({"used":0}));
+    apply(&mut fresh, &json!({"user":"private","token":"private","plan":{"name":"A","secret":"private"},"quota":{"remaining":"2","token":"private"}}));
+    assert_eq!(fresh["subscription"], json!({"name":"A"}));
+    assert_eq!(fresh["history"][0]["delta"], -5.0);
+    assert!(!json!(fresh).to_string().contains("private"));
+}

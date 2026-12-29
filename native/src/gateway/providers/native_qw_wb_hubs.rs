@@ -698,6 +698,14 @@ pub(super) fn apply_qwen_context_update(acct: &mut Map<String, Value>, data: &Va
         "tier",
     ];
     let quota = data.get("quota").filter(|v| v.is_object()).unwrap_or(data);
+    // An invalid explicit figure is not permission to use a different balance
+    // or to record exhaustion. Keep the last successful snapshot intact.
+    let reported = ["remaining", "available"].into_iter()
+        .filter_map(|key| quota.get(key))
+        .find(|value| !value.is_null());
+    if reported.is_some() && parse_json_f64(reported).is_none() {
+        return json!({});
+    }
     let mut fields_map = Map::new();
     for src in [data, quota] {
         if let Value::Object(m) = numeric_fields(src) {
@@ -739,7 +747,8 @@ pub(super) fn apply_qwen_context_update(acct: &mut Map<String, Value>, data: &Va
         .or_else(|| parse_json_f64(quota.get("credits")))
         .or_else(|| parse_json_f64(data.get("credits")))
         .or_else(|| parse_json_f64(data.get("remaining")))
-        .or_else(|| parse_json_f64(data.get("available")));
+        .or_else(|| parse_json_f64(data.get("available")))
+        .or_else(|| (quota["exceeded"] == true).then_some(0.0));
     let total = parse_json_f64(quota.get("total")).or_else(|| parse_json_f64(data.get("total")));
     if let Some(c) = rem {
         apply_credit_update(acct, c, total);
@@ -890,12 +899,8 @@ pub(super) fn numeric_fields(obj: &Value) -> Value {
     let mut out = Map::new();
     if let Some(map) = obj.as_object() {
         for (k, v) in map {
-            if ALLOWED.contains(&k.as_str()) {
-                if v.is_number() {
-                    out.insert(k.clone(), v.clone());
-                } else if let Some(n) = super::native_deepai_app::parse_json_f64(Some(v)) {
-                    out.insert(k.clone(), json!(n));
-                }
+            if ALLOWED.contains(&k.as_str()) && v.is_number() {
+                out.insert(k.clone(), v.clone());
             }
         }
     }
