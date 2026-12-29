@@ -116,6 +116,7 @@ async fn warp_helper_paths_require_manager_or_desktop_and_status_matches() {
         .await
         .unwrap();
     assert_eq!(clear["config"]["helperPath"], "");
+    assert_eq!(clear["canSetHelper"], true);
     let old = native_warp::status(
         &json!({"warp":{"engine":"sidecar","host":"legacy","wireproxyPath":"old"}}),
     );
@@ -123,4 +124,60 @@ async fn warp_helper_paths_require_manager_or_desktop_and_status_matches() {
     assert_eq!(old["helper"]["kind"], "usque");
     assert_eq!(old["install"]["kind"], "usque");
     assert!(old["config"].get("wireproxyPath").is_none());
+    assert!(old["config"].get("host").is_none());
+    assert_eq!(
+        set(json!({"engine":"sidecar"})).await.unwrap().status(),
+        400
+    );
+    let mut saved = crate::storage::load_settings(&f.state.backend.state_dir).unwrap();
+    saved["warp"]["engine"] = json!("disabled");
+    crate::storage::save_settings(&f.state.backend.state_dir, saved.clone()).unwrap();
+    assert_eq!(native_warp::status(&saved)["engine"], "disabled");
+    let (code, body) = native_warp::connect(&f.state, false).await;
+    assert_eq!(code, 400);
+    assert!(body["error"].as_str().unwrap().contains("turned off"));
+}
+
+#[tokio::test]
+async fn warp_preflight_rejects_missing_directory_and_non_executable_helpers() {
+    use super::native_warp::resolve_usque;
+    let (dir, state, _, _) = super::native_mcp_http::tests::fixture().await;
+    let file = dir.path().join("usque fake");
+    assert!(resolve_usque(dir.path().to_str()).is_err());
+    let mut saved = crate::storage::load_settings(dir.path()).unwrap();
+    saved["warp"] = json!({"engine":"embedded","helperPath":file});
+    crate::storage::save_settings(dir.path(), saved.clone()).unwrap();
+    for fresh in [true, false] {
+        let (status, doc) = tokio::time::timeout(
+            std::time::Duration::from_millis(2500),
+            native_warp::connect(&state, fresh),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, 503);
+        assert!(
+            doc["error"]
+                .as_str()
+                .unwrap()
+                .contains("WARP helper is not installed")
+        );
+        assert!(!dir.path().join("warp").exists());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&file, b"never executed").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let problem = resolve_usque(file.to_str()).unwrap_err();
+        assert!(
+            problem.contains("cannot be run")
+                && problem.contains("chmod +x")
+                && problem.contains("usque fake")
+        );
+        let info = native_warp::status(&saved);
+        assert_eq!(info["helper"]["installed"], false);
+        assert_eq!(info["install"]["note"], problem);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(resolve_usque(file.to_str()).unwrap(), file);
+    }
 }
