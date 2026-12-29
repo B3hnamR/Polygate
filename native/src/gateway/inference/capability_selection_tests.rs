@@ -453,3 +453,59 @@ async fn preview_explains_pinned_route_failure_and_grant_before_backup_without_s
         assert_eq!(f.call_count(), 0);
     }
 }
+
+#[tokio::test]
+async fn auto_dispatch_skips_paused_provider_and_reports_final_resting_route() {
+    for all in [false, true] {
+        let f = setup().await;
+        let mut good = f.models.get("oa/b").unwrap();
+        good.id = "ok/text".into();
+        good.provider_id = "ok".into();
+        good.priority = 100;
+        f.models.upsert(good);
+        crate::storage::update_settings(&f.state_dir, |s| {
+            let mut p = s["providers"][0].clone();
+            p["id"] = json!("ok");
+            let pins = json!({"ids":["cool"]});
+            if all {
+                p["routes"] = pins.clone();
+            }
+            s["providers"] = json!([s["providers"][0].clone(), p]);
+            s["providers"][0]["routes"] = pins;
+            s["routes"].as_array_mut().unwrap().push(
+                json!({"id":"cool","enabled":true,"kind":"proxy","cooldownUntil":4102444800000u64}),
+            );
+            Ok::<_, ()>(())
+        })
+        .unwrap()
+        .unwrap();
+        let response = f
+            .client
+            .post(format!("{}/v1/chat/completions", f.base))
+            .json(&json!({"model":"auto","messages":[{"role":"user","content":"hi"}]}))
+            .send()
+            .await
+            .unwrap();
+        if all {
+            assert_eq!(response.status(), 503);
+            assert!(
+                response
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("resting after errors")
+            );
+            assert_eq!(f.call_count(), 0);
+        } else {
+            assert_eq!(response.status(), 200);
+            assert_eq!(response.headers()["x-polygate-model"], "ok/text");
+            let body = response.json::<Value>().await.unwrap();
+            assert!(
+                body["choices"][0]["message"]["content"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+            );
+            assert_eq!(f.call_count(), 1);
+        }
+    }
+}
