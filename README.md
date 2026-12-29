@@ -334,7 +334,7 @@ Ported from **[AutoDeepAI](https://github.com/B3hnamR/AutoDeepAI)** to serve Dee
 
 - **Regional browser sign-in:** Native TypeScript provider supporting regional discovery, encrypted account storage, and routed chat with no Python bridge.
 - **Usage &amp; balances:** Tracks account quotas, credit history, and model availability with 30-day usage reporting.
-- **Pool routing:** Supports sticky failover and round-robin rotation alongside per-provider exit bindings. See [docs/WORKBUDDY.md](docs/WORKBUDDY.md).
+- **Pool routing:** Supports weighted, round-robin, sequential and least-recently-used (LRU) scheduling alongside per-provider exit bindings. See [docs/WORKBUDDY.md](docs/WORKBUDDY.md).
 
 </details>
 

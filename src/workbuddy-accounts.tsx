@@ -103,10 +103,10 @@ export function WorkbuddyAccounts({onChange,qwen,onImported,onChanged}:Props){
       })}><RefreshCw size={15} className={busy?'spin':''}/>{accounts?'Refresh accounts':'Manage accounts'}</Button>
       {!qwen&&<Button disabled={busy||!accounts?.some(a=>!a.disabled)} onClick={()=>void run(async()=>{
         const r=await request('checkin');
-        await load();bump(x=>x+1);
-        const rows=r.results as {claimed?:boolean;already?:boolean;error?:string}[];
-        const claimed=rows.filter(x=>x.claimed).length,already=rows.filter(x=>x.already).length,failed=rows.filter(x=>x.error).length;
-        setNotice(`Daily check-in: ${claimed} claimed, ${already} already claimed${failed?`, ${failed} failed`:''}.`);
+        const available=await load();onChange(available);onChanged?.();bump(x=>x+1);
+        const rows=r.results as {claimed?:boolean;already?:boolean;inactive?:boolean;error?:string}[];
+        const claimed=rows.filter(x=>x.claimed).length,already=rows.filter(x=>x.already).length,inactive=rows.filter(x=>x.inactive).length,failed=rows.filter(x=>x.error).length;
+        setNotice(`Daily check-in: ${claimed} claimed, ${already} already claimed${inactive?`, ${inactive} inactive campaign`:''}${failed?`, ${failed} failed`:''}.`);
       })}>Claim daily bonus</Button>}
       {!qwen&&<Select aria-label="Sign-in site" value={site} disabled={busy||!!login} onChange={setSite}>
         <option value="intl">Global</option><option value="cn">China</option><option value="workbuddy">WorkBuddy legacy</option>

@@ -42,7 +42,7 @@ Clients talk to Polygate's **main gateway port**, not to edge relay URLs, WARP p
 | `/v1/chat/completions` | POST | `Bearer` or `x-api-key` | OpenAI Chat Completions. |
 | `/v1/completions` | POST | `Bearer` or `x-api-key` | Legacy OpenAI prompt completions. |
 | `/v1/responses` | POST | `Bearer` or `x-api-key` | OpenAI Responses API. **Does not support `previous_response_id`** (400); send the full conversation in `input`. |
-| `/mcp` and `/mcp/<name>` | GET/POST/DELETE | `pg_` key | Polygate's MCP hub. `/mcp` exposes every enabled hub server's tools (named `server__tool`) plus Polygate's own tools; `/mcp/<name>` exposes one upstream server. |
+| `/mcp` and `/mcp/<name>` | POST/DELETE (plus `OPTIONS` preflight; `GET` returns 405) | `pg_` key | Polygate's MCP hub. `/mcp` exposes every enabled hub server's tools (named `server__tool`) plus Polygate's own tools; `/mcp/<name>` exposes one upstream server. |
 
 Inference responses also include routing headers you can inspect with `curl -i` or in logs:
 

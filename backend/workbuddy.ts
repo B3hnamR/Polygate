@@ -23,7 +23,7 @@ export function parseWorkbuddyCatalog(doc:any){
       reasoning:row.supports_reasoning===true||row.reasoning===true,
       tool_call:row.supports_tool_call===true||row.tool_call===true,
       ...(row.supports_images===true||(Array.isArray(row.modalities?.input)&&row.modalities.input.includes('image'))?{modalities:{input:['text','image']}}:{}),
-      paidVariantOf:text(row.paid_variant_of),credits:text(row.credits),promo:text(row.promo_label),promoCredits:text(row.promo_credits),
+      paidVariantOf:text(row.paid_variant_of),credits:text(row.credits),promo:text(row.promo_label),promoCredits:text(row.promo_credits??row.promoCredits),
       tier:text(row.tier),vendor:text(row.vendor)};
   });
 }

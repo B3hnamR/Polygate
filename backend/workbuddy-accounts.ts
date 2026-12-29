@@ -89,6 +89,32 @@ export async function balance(a:BuddyAccount,route:string){
   }
   a.credits=remain;a.total=total;a.checked=Date.now();persist();
 }
+const checkinLocks=new WeakMap<BuddyAccount,Promise<object>>();
+async function checkinOne(a:BuddyAccount,route:string){
+  let task=checkinLocks.get(a);
+  if(!task){
+    task=(async()=>{
+      await authorize(a,route);
+      const st=await rpc(origins[a.site]+'/v2/billing/meter/checkin-activity-status',route,{},a.token);
+      if(st?.today_checked_in===true)
+        return {uid:a.uid,name:a.name,claimed:false,already:true,credit:0,streak:Number(st?.streak_days)||0};
+      if(st?.active===false)
+        return {uid:a.uid,name:a.name,claimed:false,already:false,inactive:true,credit:0,streak:Number(st?.streak_days)||0};
+      try{
+        const got=await rpc(origins[a.site]+'/v2/billing/meter/daily-checkin',route,{},a.token);
+        await balance(a,route).catch(()=>{});
+        return {uid:a.uid,name:a.name,claimed:true,already:false,credit:Number(got?.credit)||0,streak:Number(got?.streak_days)||0};
+      }catch(e){
+        const after=await rpc(origins[a.site]+'/v2/billing/meter/checkin-activity-status',route,{},a.token).catch(()=>null);
+        if(after?.today_checked_in===true)
+          return {uid:a.uid,name:a.name,claimed:false,already:true,credit:0,streak:Number(after?.streak_days)||0};
+        throw e;
+      }
+    })().finally(()=>checkinLocks.delete(a));
+    checkinLocks.set(a,task);
+  }
+  return task;
+}
 function account(a:BuddyAccount){
   return {uid:a.uid,name:a.name,group:a.group,remark:a.remark,region:region(a)==='cn'?'CN':'Global',
     paused:a.paused,disabled:a.disabled,active:active.get(a)||0,credits:a.credits,total:a.total};
@@ -146,16 +172,8 @@ export async function workbuddyAccounts(p:Provider,b:any){
     case 'checkin':{
       const route=routeForProvider(p,'',true).id,results=[];
       for(const a of store.accounts.filter(x=>!x.disabled)){
-        try{
-          await authorize(a,route);
-          const st=await rpc(origins[a.site]+'/v2/billing/meter/checkin-activity-status',route,{},a.token);
-          if(st?.today_checked_in===true){
-            results.push({uid:a.uid,name:a.name,claimed:false,already:true,credit:0,streak:Number(st?.streak_days)||0});continue;
-          }
-          const got=await rpc(origins[a.site]+'/v2/billing/meter/daily-checkin',route,{},a.token);
-          await balance(a,route).catch(()=>{});
-          results.push({uid:a.uid,name:a.name,claimed:true,already:false,credit:Number(got?.credit)||0,streak:Number(got?.streak_days)||0});
-        }catch(e){results.push({uid:a.uid,name:a.name,claimed:false,already:false,error:(e as Error).message});}
+        try{results.push(await checkinOne(a,route));}
+        catch(e){results.push({uid:a.uid,name:a.name,claimed:false,already:false,error:(e as Error).message});}
       }
       return {results};
     }

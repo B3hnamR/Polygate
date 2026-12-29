@@ -8,6 +8,7 @@ const {pool}=await import('../backend/workbuddy-accounts');
 const {workbuddyCapacity}=await import('../backend/workbuddy');
 const p=initialSettings().providers.find(p=>p.kind==='workbuddy')!;
 import {buddyFixture,checkinFixture} from './buddy-fixture';
+import {parseWorkbuddyCatalog} from '../backend/workbuddy';
 let gateway:Awaited<ReturnType<typeof startGateway>>,base='';
 const post=(path:string,body:any)=>fetch(base+'/admin/'+path,{method:'POST',headers:{authorization:'Bearer test-admin-secret','content-type':'application/json'},body:JSON.stringify(body)});
 const chat=(key:string,model:string)=>fetch(base+'/v1/chat/completions',{method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},body:JSON.stringify({model,messages:[{role:'user',content:'Hello'}]})});
@@ -26,7 +27,7 @@ beforeAll(async()=>{
   expect((await post('discover',{providerId:p.id})).status).toBe(200);
 });
 afterAll(async()=>{
-  buddyFixture.credits=savedCredits;checkinFixture.claimed=false;checkinFixture.claims=0;checkinFixture.statusChecks=0;
+  buddyFixture.credits=savedCredits;checkinFixture.tokens.clear();checkinFixture.claimed.clear();checkinFixture.inactive.clear();checkinFixture.claims=0;checkinFixture.statusChecks=0;
   try{await gateway?.close();}finally{restore();}
 });
 
@@ -62,29 +63,43 @@ test('Zero-balance WorkBuddy accounts still serve zero-cost catalog models',asyn
   expect(res.status).toBe(200);
   expect(await res.text()).toContain('Direct answer');
   expect(freeOnly.lastUsed).toBeGreaterThan(0);
+  const state=await (await fetch(base+'/admin/state',{headers:{authorization:'Bearer test-admin-secret'}})).json() as any;
+  expect(state.poolCounts.workbuddy).toBe(store.accounts.filter(a=>!a.paused&&!a.disabled&&(a.credits!==0||a.freeModels?.length)).length);
+  expect(state.poolCounts.workbuddy).toBeGreaterThan(0);
+  expect(parseWorkbuddyCatalog({data:[{id:'promo-only',credits:'x0.20',promoCredits:'x0.00'}]})[0].promoCredits).toBe('x0.00');
   freeOnly.paused=true;
 });
 
-test('Pool-wide daily check-in claims once and never exposes tokens',async()=>{
-  const store=pool();
-  for(const a of store.accounts){a.disabled=false;a.paused=false;}
-  checkinFixture.claimed=false;checkinFixture.claims=0;buddyFixture.credits=45;
-  const first=await (await post('workbuddy/accounts',{action:'checkin'})).json() as any;
-  expect(first.results.length).toBe(store.accounts.filter(a=>!a.disabled).length);
-  expect(first.results.filter((r:any)=>r.claimed).length).toBe(1);
-  expect(first.results[0]).toMatchObject({claimed:true,credit:50,streak:4});
-  expect(checkinFixture.claims).toBe(1);
-  expect(buddyFixture.credits).toBe(95);
+test('Pool-wide daily check-in claims per account, skips inactive campaigns and deduplicates races',async()=>{
+  const store=pool(),baseAccount=store.accounts[0];
+  const account=(uid:string,token:string,disabled=false)=>({...baseAccount,uid,name:uid,token,disabled,paused:false,credits:45});
+  const t2='Bearer test-access-2',t3='Bearer test-access-3';
+  checkinFixture.tokens.add(t2);checkinFixture.tokens.add(t3);checkinFixture.inactive.add(t3);
+  checkinFixture.claimed.clear();checkinFixture.claims=0;buddyFixture.credits=45;
+  store.accounts=[account('global:acc-a','test-access'),account('global:acc-b',t2.slice(7)),account('global:inactive-c',t3.slice(7)),account('global:disabled-d','test-access',true)];
+  const [raceA,raceB]=await Promise.all([
+    post('workbuddy/accounts',{action:'checkin'}).then(r=>r.json()),
+    post('workbuddy/accounts',{action:'checkin'}).then(r=>r.json()),
+  ]) as any[];
+  expect(raceA.results.length).toBe(3);
+  expect(raceA.results.filter((r:any)=>r.claimed).length).toBe(2);
+  expect(raceA.results.find((r:any)=>r.uid==='global:inactive-c')).toMatchObject({claimed:false,inactive:true});
+  expect(raceB.results.some((r:any)=>r.error)).toBe(false);
+  const claimedUids=new Set([...raceA.results,...raceB.results].filter((r:any)=>r.claimed).map((r:any)=>r.uid));
+  expect([...claimedUids].sort()).toEqual(['global:acc-a','global:acc-b']);
+  expect(checkinFixture.claims).toBe(2);
+  expect(buddyFixture.credits).toBe(145);
   const second=await (await post('workbuddy/accounts',{action:'checkin'})).json() as any;
-  expect(second.results.some((r:any)=>r.claimed)).toBe(false);
-  expect(second.results.every((r:any)=>r.already===true)).toBe(true);
-  expect(checkinFixture.claims).toBe(1);
-  expect(JSON.stringify([first,second])).not.toContain('test-access');
+  expect(second.results.filter((r:any)=>r.claimed).length).toBe(0);
+  expect(second.results.filter((r:any)=>r.already===true).length).toBe(2);
+  expect(checkinFixture.claims).toBe(2);
+  expect(JSON.stringify([raceA,raceB,second])).not.toContain('test-access');
 });
 
 test('Claude Code /v1/messages accepts pg_ keys and never leaks billing headers upstream',async()=>{
   const store=pool();
-  for(const a of store.accounts){a.paused=false;a.credits=45;}
+  for(const a of store.accounts){a.paused=true;a.disabled=false;a.credits=45;}
+  store.accounts[0].paused=false;store.accounts[0].token='test-access';store.accounts[0].credits=45;
   expect((await post('discover',{providerId:p.id})).status).toBe(200);
   const model=models.get('workbuddy/global:example');
   expect(model).toBeTruthy();
