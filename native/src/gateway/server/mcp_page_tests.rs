@@ -34,7 +34,7 @@ async fn catalogs_follow_cursors_on_one_session_and_reject_duplicate_pages_atomi
  let result=if req["method"]=="initialize"{json!({})}else{
  assert_eq!(h["mcp-session-id"],"synthetic");
  let seq=hits.fetch_add(1,Ordering::SeqCst);
- if seq%2==0{assert!(req["params"]["cursor"].is_null());}else{assert_eq!(req["params"]["cursor"],"abc");}
+ if seq.is_multiple_of(2){assert!(req["params"]["cursor"].is_null());}else{assert_eq!(req["params"]["cursor"],"abc");}
  json!({"tools":[{"name":format!("tool_{seq}")}],"nextCursor":if seq==1{Value::Null}else{json!("abc")}})
  };
  ([("mcp-session-id","synthetic")],Json(json!({"jsonrpc":"2.0","id":req["id"],"result":result})))
