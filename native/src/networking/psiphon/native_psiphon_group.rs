@@ -350,6 +350,8 @@ pub fn set_test_instances(rows: Vec<(String, u16, String)>) {
             rt.instances.insert(
                 region.clone(),
                 PsiphonInst {
+                    generation: uuid::Uuid::new_v4(),
+                    tracing: false,
                     region,
                     port,
                     state: "ready".to_owned(),
@@ -509,4 +511,32 @@ pub fn status(settings: &Value) -> Value {
             "inUse": active_route == ROUTE_ID,
         },
     })
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn psiphon_status_excludes_starting_regions_and_preserves_service_readiness() {
+    let _guard = crate::gateway::native_route_dispatch_tests::VPN_TEST_LOCK.lock().await;
+    let until = now_ms() + 60_000;
+    let settings = json!({"psiphon":{"regions":["DE","NL","FR"],
+        "spent":{"192.0.2.1":until,"192.0.2.2":until}}});
+    set_test_instances(vec![
+        ("DE".into(), 47100, "192.0.2.1".into()),
+        ("NL".into(), 47101, "192.0.2.2".into()),
+        ("FR".into(), 47102, "192.0.2.3".into()),
+    ]);
+    runtime().lock().unwrap().instances.get_mut("FR").unwrap().state = "starting".into();
+    let report = status(&settings);
+    assert_eq!(report["live"], 2);
+    assert_eq!(report["spent"], 2);
+    assert_eq!(ready_count(&settings, ExitScope::OpenCode), 0);
+    assert!(unavailable_reason(&settings, ExitScope::OpenCode).contains("OpenCode"));
+    for scope in [ExitScope::Kilo, ExitScope::Other] {
+        assert_eq!(ready_count(&settings, scope), 2);
+        assert_eq!(regions_for(scope).len(), 2);
+    }
+    clear_test_instances();
+    assert_eq!(status(&settings)["live"], 0);
+    assert!(pick_exit(&settings, &HashSet::new(), ExitScope::Other).is_none());
+    assert!(unavailable_reason(&settings, ExitScope::Other).contains("Psiphon is not connected"));
 }
