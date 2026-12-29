@@ -1011,6 +1011,9 @@ function prepareToolsWithFingerprint(clientTools = [], flat = false, scope = nul
     if (!def) continue;
     normalized.push(def);
     appended.push(name);
+    // The client offered this name under an alias. Allow the canonical
+    // placeholder call too and restore it to the client's original name.
+    if (originalToAlias.has(name)) allowedTools.set(name, name);
   }
 
   return {
@@ -1466,7 +1469,10 @@ function buildUpstreamPayload(body, targetModel, useResponses, scope = null) {
   );
   if (body.tool_choice === "none" || body.tool_choice?.type === "none") allowedTools.clear();
   const forcedTool = body.tool_choice?.function?.name || body.tool_choice?.name;
-  if (forcedTool) for (const [wire, client] of allowedTools) if (client !== forcedTool) allowedTools.delete(wire);
+  if (forcedTool) {
+    const forcedWire = originalToAlias.get(forcedTool) || forcedTool;
+    for (const wire of [...allowedTools.keys()]) if (wire !== forcedWire) allowedTools.delete(wire);
+  }
   if (useResponses) {
     const upstreamBody = {
       model: targetModel,

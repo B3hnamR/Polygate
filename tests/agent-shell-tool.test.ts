@@ -91,3 +91,69 @@ test('A shell tool that differs anywhere else is still not taken for the real on
     expect(out.appended).toEqual(['shell']);
   }
 });
+
+
+test('2.6.7 conditional description builders extract the registration branch, not nested or alternate copy', () => {
+  const files = {
+    'tool:read': `export const name = "read"
+      const LocationInput = Schema.Struct({
+        path: Schema.String.annotate({ description: "File or directory to read" }),
+        offset: Schema.optionalKey(Schema.Int),
+      })
+      export const Input = LocationInput
+      const description = (codemode: boolean) =>
+        codemode
+          ? ["Read a file or directory: text, images, and PDFs.", "Use Bun.file to read files without these limits."].join(" ")
+          : [
+              "Read the contents of a file or directory. Supports text files, images, and PDFs.",
+              "Each text line is prefixed by its 1-based line number as <line>: <content>.",
+            ].join(" ")
+      editor.add({
+        name,
+        options: flags.current().full_codemode.enabled
+          ? { codemode: { pinned: true, description: description(true), idempotent: true } }
+          : { codemode: false },
+        description: description(false),
+        input: Input,
+        execute: (input) =>
+          \`Read file \${input.path}\${false ? \` (offset \${input.offset} is past the end)\` : ""}\`,
+      })`,
+    'tool:shell': `export const name = "shell"
+      const description = (shell?: string, codeMode = false, codeModeTimeout = false, persistent = false) =>
+        [
+          "Execute a shell command and return its output.",
+          ...(shell ? [\`Commands run on \${OS} using \${shell}.\`] : []),
+          "Quote file paths containing spaces or special characters.",
+          ...(codeMode
+            ? [
+                codeModeTimeout
+                  ? "A command still running after its timeout is stopped and the call throws."
+                  : "Commands run until they exit.",
+              ]
+            : [
+                "Commands still running after their timeout move to the background.",
+              ]),
+          ...(persistent ? ["Persistent shell cleanup happened."] : []),
+          "The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
+        ].join(" ")
+      export const Input = Schema.Struct({ command: Schema.String })
+      editor.add({
+        name,
+        options: state.full_codemode.enabled
+          ? { codemode: { pinned: true, description: description(shellName, true, codeModeTimeout, join) } }
+          : { codemode: false },
+        description: description(shellName, false, false, join),
+        input: Input,
+        execute: () => {},
+      })`,
+  };
+  const defs = bridge.identity.extractRecipe(files).tools;
+  expect(defs.read.description).toBe(
+    'Read the contents of a file or directory. Supports text files, images, and PDFs. Each text line is prefixed by its 1-based line number as <line>: <content>.'
+  );
+  expect(defs.shell.description).toBe(
+    'Execute a shell command and return its output. Commands run on Linux using bash. Quote file paths containing spaces or special characters. Commands still running after their timeout move to the background. The current session ID is available in the OPENCODE_SESSION_ID environment variable.'
+  );
+  expect(defs.shell.description).not.toContain('Commands run until they exit.');
+  expect(defs.shell.description).not.toContain('Persistent shell cleanup');
+});
