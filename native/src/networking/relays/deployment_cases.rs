@@ -114,7 +114,7 @@ async fn relay_rejects_bad_inputs_and_unconfirmed_ownership() {
         assert!(err.1.contains(reason));
     }
     assert!(m.take().is_empty());
-    for platform in ["cloudflare", "vercel"] {
+    for platform in ["cloudflare", "vercel", "deno"] {
         for status in [200, 401, 403, 429, 500, 503] {
             let m = Mock::new(vec![(status, json!({}))]).await;
             let error = m.deploy(input(platform)).await.unwrap_err();
@@ -173,6 +173,110 @@ async fn worker_cleanup_requires_confirmed_creation() {
         );
         if stage == 2 {
             assert_eq!(log[4].uri, log[2].uri);
+        }
+    }
+}
+
+impl Call {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn netlify_upload_sequence_and_cleanup() {
+    let replies = vec![
+        (
+            200,
+            json!({"id":"s1","account_id":"acct","default_domain":"my-relay.netlify.app"}),
+        ),
+        (200, json!({})),
+        (200, json!([])),
+        (
+            200,
+            json!({"id":"d1","state":"uploading","required":["index"]}),
+        ),
+        (200, json!({})),
+        (200, json!({})),
+        (200, json!({"state":"ready"})),
+    ];
+    let m = Mock::new(replies.clone()).await;
+    let result = m.deploy(input("netlify")).await.unwrap();
+    assert!(result.buffered);
+    assert_eq!(
+        result.url,
+        "https://my-relay.netlify.app/.netlify/functions/relay"
+    );
+    assert_eq!(result.runtime, "node-bun-ciphers");
+    let log = m.take();
+    assert_eq!(
+        log.iter()
+            .map(|c| format!(
+                "{} {}",
+                c.method,
+                c.uri.path().trim_start_matches("/api/v1")
+            ))
+            .collect::<Vec<_>>(),
+        [
+            "POST /sites",
+            "PATCH /sites/s1",
+            "POST /accounts/acct/env",
+            "POST /sites/s1/deploys",
+            "PUT /deploys/d1/files/index.html",
+            "PUT /deploys/d1/functions/relay",
+            "GET /deploys/d1"
+        ]
+    );
+    assert_eq!(log[1].json(), json!({"sso_login":false}));
+    assert_eq!(log[2].json()[0]["values"][0]["value"], result.access_token);
+    assert!(log[5].body.starts_with(b"PK\x03\x04"));
+    assert!(String::from_utf8_lossy(&log[5].body).contains("exports.handler"));
+    for stage in 1..replies.len() {
+        let mut failed = replies[..stage].to_vec();
+        failed.extend([(500, json!({"message":"nope"})), (204, json!(null))]);
+        let m = Mock::new(failed).await;
+        let err = m.deploy(input("netlify")).await.unwrap_err();
+        assert!(err.1.contains("nope"), "{err:?}");
+        let calls = m.take();
+        assert_eq!(calls.len(), stage + 2);
+        assert_eq!(calls[stage + 1].method, Method::DELETE);
+        assert_eq!(calls[stage + 1].uri.path(), "/api/v1/sites/s1");
+    }
+}
+
+#[tokio::test]
+async fn deno_failed_revision_removes_only_newly_created_app() {
+    use super::super::native_relay_deploy::DeployUpdate;
+    for update in [false, true] {
+        let mut replies = vec![];
+        let mut i = input("deno");
+        i.account_id = Some("acme".into());
+        if update {
+            i.update = Some(DeployUpdate {
+                site_id: Some("app_bad".into()),
+                access: "existing-access".into(),
+            });
+        } else {
+            replies.extend([(404, json!({})), (200, json!({"id":"app_bad"}))]);
+        }
+        replies.extend([
+            (200, json!({"id":"rev_bad","status":"queued"})),
+            (200, json!({"status":"failed"})),
+            (200, json!({})),
+        ]);
+        let m = Mock::new(replies).await;
+        let err = m.deploy(i).await.unwrap_err();
+        assert!(err.1.contains("status \"failed\""), "{err:?}");
+        let calls = m.take();
+        let deleted = calls
+            .iter()
+            .filter(|c| c.method == Method::DELETE)
+            .map(|c| c.uri.path())
+            .collect::<Vec<_>>();
+        if update {
+            assert!(deleted.is_empty());
+        } else {
+            assert_eq!(deleted, ["/v2/apps/app_bad"]);
         }
     }
 }

@@ -171,7 +171,9 @@ pub(super) async fn deploy_vercel(
             let is_ephemeral = |a: &str| {
                 a.split('-').any(|seg| {
                     seg.len() == 9
-                        && seg.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                        && seg
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
                         && seg.bytes().any(|b| b.is_ascii_digit())
                         && seg.bytes().any(|b| b.is_ascii_lowercase())
                 })
@@ -286,100 +288,12 @@ pub(super) async fn deploy_netlify(
     {
         name = s.to_owned();
     }
-    if i.update.is_none() {
-        api_json(
-            client,
-            exit.clone(),
-            "Netlify",
-            &format!("{}/sites/{site_id}", ep.netlify),
-            "PATCH",
-            &i.token,
-            Some(json!({ "sso_login": false })),
-            &[],
-            &secrets,
-        )
-        .await?;
-        let acct = site
-            .get("account_id")
-            .or_else(|| site.get("account_slug"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        api_json(
-            client,
-            exit.clone(),
-            "Netlify",
-            &format!("{}/accounts/{acct}/env?site_id={site_id}", ep.netlify),
-            "POST",
-            &i.token,
-            Some(json!([{ "key": "POLYGATE_RELAY_TOKEN", "values": [{ "value": access, "context": "all" }] }])),
-            &[],
-            &secrets,
-        )
-        .await?;
-    }
-    let html = "<!doctype html><title>Polygate relay</title>";
-    let fn_zip = store_zip(&[("relay.js", NETLIFY_SRC)]);
-    let html_sha1 = hex_lower(digest(&SHA1_FOR_LEGACY_USE_ONLY, html.as_bytes()).as_ref());
-    let fn_sha256 = hex_lower(digest(&SHA256, &fn_zip).as_ref());
-    let mut deploy = api_json(
-        client,
-        exit.clone(),
-        "Netlify",
-        &format!("{}/sites/{site_id}/deploys", ep.netlify),
-        "POST",
-        &i.token,
-        Some(json!({
-            "files": { "/index.html": html_sha1 },
-            "functions": { "relay": fn_sha256 },
-        })),
-        &[],
-        &secrets,
-    )
-    .await?;
-    let deploy_id = deploy
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let mut octet = BTreeMap::new();
-    octet.insert("authorization".into(), format!("Bearer {}", i.token));
-    octet.insert("content-type".into(), "application/octet-stream".into());
-    if deploy
-        .get("required")
-        .and_then(Value::as_array)
-        .is_some_and(|a| !a.is_empty())
-    {
-        let _ = send_platform(
-            client,
-            exit.clone(),
-            &format!("{}/deploys/{deploy_id}/files/index.html", ep.netlify),
-            "PUT",
-            octet.clone(),
-            None,
-            Some(html.as_bytes()),
-            None,
-        )
-        .await?;
-    }
-    let (fn_st, fn_text, fn_data) = send_platform(
-        client,
-        exit.clone(),
-        &format!(
-            "{}/deploys/{deploy_id}/functions/relay?runtime=js",
-            ep.netlify
-        ),
-        "PUT",
-        octet,
-        None,
-        Some(&fn_zip),
-        None,
-    )
-    .await?;
-    if !(200..300).contains(&fn_st) {
+    let publish = publish_netlify(client, exit.clone(), ep, i, access, &site_id, &site).await;
+    if let Err(error) = publish {
         if i.update.is_none() {
             let _ = api_json(
                 client,
-                exit.clone(),
+                exit,
                 "Netlify",
                 &format!("{}/sites/{}", ep.netlify, pct_encode(&site_id)),
                 "DELETE",
@@ -390,63 +304,7 @@ pub(super) async fn deploy_netlify(
             )
             .await;
         }
-        return Err((
-            502,
-            format!(
-                "Netlify function upload failed (HTTP {fn_st}): {}",
-                extract_reason(fn_data.as_ref(), &fn_text, &secrets)
-            ),
-        ));
-    }
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while deploy.get("state").and_then(Value::as_str) != Some("ready") && Instant::now() < deadline
-    {
-        if deploy.get("state").and_then(Value::as_str) == Some("error") {
-            let msg = deploy
-                .get("error_message")
-                .and_then(Value::as_str)
-                .unwrap_or("deploy error");
-            return Err((
-                502,
-                format!(
-                    "Netlify could not publish the relay: {}",
-                    redact(msg, &secrets)
-                ),
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(ep.poll_ms)).await;
-        deploy = api_json(
-            client,
-            exit.clone(),
-            "Netlify",
-            &format!("{}/deploys/{deploy_id}", ep.netlify),
-            "GET",
-            &i.token,
-            None,
-            &[],
-            &secrets,
-        )
-        .await?;
-    }
-    if deploy.get("state").and_then(Value::as_str) != Some("ready") {
-        if i.update.is_none() {
-            let _ = api_json(
-                client,
-                exit.clone(),
-                "Netlify",
-                &format!("{}/sites/{}", ep.netlify, pct_encode(&site_id)),
-                "DELETE",
-                &i.token,
-                None,
-                &[],
-                &secrets,
-            )
-            .await;
-        }
-        return Err((
-            502,
-            "Netlify did not finish publishing the relay within two minutes.".into(),
-        ));
+        return Err(error);
     }
     let host = site
         .get("default_domain")
@@ -525,7 +383,9 @@ pub(super) async fn deploy_cloudflare(
         if st != 404 {
             return Err((
                 502,
-                format!("Cloudflare could not confirm that the Worker name is available (HTTP {st})."),
+                format!(
+                    "Cloudflare could not confirm that the Worker name is available (HTTP {st})."
+                ),
             ));
         }
     }
@@ -670,7 +530,7 @@ pub(super) async fn deploy_deno(
     if i.update.is_none() {
         let mut ch = BTreeMap::new();
         ch.insert("authorization".into(), format!("Bearer {}", i.token));
-        if let Ok((st, _, _)) = send_platform(
+        let (st, _, _) = send_platform(
             client,
             exit.clone(),
             &format!("{}/apps/{}", ep.deno, pct_encode(&name)),
@@ -680,12 +540,19 @@ pub(super) async fn deploy_deno(
             None,
             None,
         )
-        .await
-            && (200..300).contains(&st)
-        {
+        .await?;
+        if (200..300).contains(&st) {
             return Err((
                 409,
                 format!("A Deno Deploy app named {name} already exists. Pick another name."),
+            ));
+        }
+        if st != 404 {
+            return Err((
+                502,
+                format!(
+                    "Deno Deploy could not confirm that the app name is available (HTTP {st})."
+                ),
             ));
         }
         let created = api_json(
@@ -707,7 +574,8 @@ pub(super) async fn deploy_deno(
         app_id = created
             .get("id")
             .and_then(Value::as_str)
-            .unwrap_or(&name)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| (502, "Deno Deploy did not return an app ID.".to_owned()))?
             .to_owned();
     } else if app_id.is_empty() {
         let info = api_json(
@@ -728,12 +596,206 @@ pub(super) async fn deploy_deno(
             .unwrap_or(&name)
             .to_owned();
     }
+    let publish = publish_deno(client, exit.clone(), ep, i, access, &app_id).await;
+    if let Err(error) = publish {
+        if i.update.is_none() {
+            let _ = api_json(
+                client,
+                exit,
+                "Deno Deploy",
+                &format!("{}/apps/{}", ep.deno, pct_encode(&app_id)),
+                "DELETE",
+                &i.token,
+                None,
+                &[],
+                &secrets,
+            )
+            .await;
+        }
+        return Err(error);
+    }
+    Ok((
+        name.clone(),
+        format!("https://{name}.{org}.deno.net"),
+        false,
+        "deno-deploy".into(),
+        None,
+        Some(app_id),
+        Some(org),
+    ))
+}
+
+async fn publish_netlify(
+    client: &reqwest::Client,
+    exit: Exit,
+    ep: &Endpoints,
+    i: &DeployInput,
+    access: &str,
+    site_id: &str,
+    site: &Value,
+) -> Result<(), (u16, String)> {
+    let secrets = [i.token.as_str(), access];
+    if i.update.is_none() {
+        api_json(
+            client,
+            exit.clone(),
+            "Netlify",
+            &format!("{}/sites/{site_id}", ep.netlify),
+            "PATCH",
+            &i.token,
+            Some(json!({ "sso_login": false })),
+            &[],
+            &secrets,
+        )
+        .await?;
+        let acct = site
+            .get("account_id")
+            .or_else(|| site.get("account_slug"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        api_json(
+            client,
+            exit.clone(),
+            "Netlify",
+            &format!("{}/accounts/{acct}/env?site_id={site_id}", ep.netlify),
+            "POST",
+            &i.token,
+            Some(json!([{ "key": "POLYGATE_RELAY_TOKEN", "values": [{ "value": access, "context": "all" }] }])),
+            &[],
+            &secrets,
+        )
+        .await?;
+    }
+    let html = "<!doctype html><title>Polygate relay</title>";
+    let fn_zip = store_zip(&[("relay.js", NETLIFY_SRC)]);
+    let html_sha1 = hex_lower(digest(&SHA1_FOR_LEGACY_USE_ONLY, html.as_bytes()).as_ref());
+    let fn_sha256 = hex_lower(digest(&SHA256, &fn_zip).as_ref());
+    let mut deploy = api_json(
+        client,
+        exit.clone(),
+        "Netlify",
+        &format!("{}/sites/{site_id}/deploys", ep.netlify),
+        "POST",
+        &i.token,
+        Some(json!({
+            "files": { "/index.html": html_sha1 },
+            "functions": { "relay": fn_sha256 },
+        })),
+        &[],
+        &secrets,
+    )
+    .await?;
+    let deploy_id = deploy
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let mut octet = BTreeMap::new();
+    octet.insert("authorization".into(), format!("Bearer {}", i.token));
+    octet.insert("content-type".into(), "application/octet-stream".into());
+    if deploy
+        .get("required")
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty())
+    {
+        let (status, text, data) = send_platform(
+            client,
+            exit.clone(),
+            &format!("{}/deploys/{deploy_id}/files/index.html", ep.netlify),
+            "PUT",
+            octet.clone(),
+            None,
+            Some(html.as_bytes()),
+            None,
+        )
+        .await?;
+        if !(200..300).contains(&status) {
+            return Err((
+                502,
+                format!(
+                    "Netlify page upload failed (HTTP {status}): {}",
+                    extract_reason(data.as_ref(), &text, &secrets)
+                ),
+            ));
+        }
+    }
+    let (fn_st, fn_text, fn_data) = send_platform(
+        client,
+        exit.clone(),
+        &format!(
+            "{}/deploys/{deploy_id}/functions/relay?runtime=js",
+            ep.netlify
+        ),
+        "PUT",
+        octet,
+        None,
+        Some(&fn_zip),
+        None,
+    )
+    .await?;
+    if !(200..300).contains(&fn_st) {
+        return Err((
+            502,
+            format!(
+                "Netlify function upload failed (HTTP {fn_st}): {}",
+                extract_reason(fn_data.as_ref(), &fn_text, &secrets)
+            ),
+        ));
+    }
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while deploy.get("state").and_then(Value::as_str) != Some("ready") && Instant::now() < deadline
+    {
+        if deploy.get("state").and_then(Value::as_str) == Some("error") {
+            let msg = deploy
+                .get("error_message")
+                .and_then(Value::as_str)
+                .unwrap_or("deploy error");
+            return Err((
+                502,
+                format!(
+                    "Netlify could not publish the relay: {}",
+                    redact(msg, &secrets)
+                ),
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(ep.poll_ms)).await;
+        deploy = api_json(
+            client,
+            exit.clone(),
+            "Netlify",
+            &format!("{}/deploys/{deploy_id}", ep.netlify),
+            "GET",
+            &i.token,
+            None,
+            &[],
+            &secrets,
+        )
+        .await?;
+    }
+    if deploy.get("state").and_then(Value::as_str) != Some("ready") {
+        return Err((
+            502,
+            "Netlify did not finish publishing the relay within two minutes.".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn publish_deno(
+    client: &reqwest::Client,
+    exit: Exit,
+    ep: &Endpoints,
+    i: &DeployInput,
+    access: &str,
+    app_id: &str,
+) -> Result<(), (u16, String)> {
+    let secrets = [i.token.as_str(), access];
     let baked = DENO_SRC.replace("\"__POLYGATE_RELAY_TOKEN__\"", &json!(access).to_string());
     let rev = api_json(
         client,
         exit.clone(),
         "Deno Deploy",
-        &format!("{}/apps/{}/deploy", ep.deno, pct_encode(&app_id)),
+        &format!("{}/apps/{}/deploy", ep.deno, pct_encode(app_id)),
         "POST",
         &i.token,
         Some(json!({ "assets": { "main.ts": { "kind": "file", "content": baked, "encoding": "utf-8" } } })),
@@ -779,13 +841,5 @@ pub(super) async fn deploy_deno(
             format!("Deno Deploy revision finished with status \"{st}\"."),
         ));
     }
-    Ok((
-        name.clone(),
-        format!("https://{name}.{org}.deno.net"),
-        false,
-        "deno-deploy".into(),
-        None,
-        Some(app_id),
-        Some(org),
-    ))
+    Ok(())
 }
