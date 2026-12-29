@@ -107,3 +107,44 @@ pub fn capability_skips<'a>(
         .map(|(m, reason)| (m.id.as_str(), reason))
         .collect()
 }
+
+pub fn preview_reason(reason: &str, needs: Needs) -> String {
+    if reason != "context too small" {
+        return reason.into();
+    }
+    let digits = needs.tokens.to_string();
+    let mut formatted = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            formatted.push(',');
+        }
+        formatted.push(c);
+    }
+    format!("context too small for approximately {formatted} tokens")
+}
+
+#[test]
+fn capability_reasons_respect_unknown_limits() {
+    let mut model = ModelRecord {
+        tools: false,
+        ..Default::default()
+    };
+    let mut needs = Needs {
+        tools: true,
+        images: true,
+        tokens: 9000,
+    };
+    assert_eq!(lacks(&model, needs), Some("no tool support"));
+    needs.tools = false;
+    assert_eq!(lacks(&model, needs), None);
+    model.tools = true;
+    needs.tools = true;
+    needs.tokens = 999999;
+    assert_eq!(lacks(&model, needs), None);
+    model.images = Some(false);
+    assert_eq!(lacks(&model, needs), Some("text only"));
+    needs.images = false;
+    needs.tokens = 9000;
+    model.context = 8000;
+    assert!(preview_reason(lacks(&model, needs).unwrap(), needs).contains("9,000 tokens"));
+}

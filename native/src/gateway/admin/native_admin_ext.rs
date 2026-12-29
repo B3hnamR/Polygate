@@ -336,6 +336,7 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
         now,
     );
     for (id, reason) in super::native_routing::capability_skips(&settings, &asked, &usable, &order, needs) {
+        let reason = super::native_routing::preview_reason(reason, needs);
         skipped.push(json!({"id":id,"reason":reason}));
     }
     let kind = if is_chain {

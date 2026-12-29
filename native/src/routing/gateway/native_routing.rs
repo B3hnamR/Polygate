@@ -39,7 +39,7 @@ pub struct Needs {
 
 #[path = "capability_needs.rs"]
 mod capabilities;
-pub use capabilities::{capability_skips, needs_of};
+pub use capabilities::{capability_skips, needs_of, preview_reason};
 use capabilities::fits_needs;
 
 fn rank_auto(usable: &[ModelRecord], mode: &str, needs: Needs) -> Vec<ModelRecord> {

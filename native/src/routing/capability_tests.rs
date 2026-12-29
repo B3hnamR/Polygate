@@ -43,3 +43,24 @@ fn refresh_combines_rank_and_omissions_without_revealing_identifiers() {
         })
     );
 }
+
+#[test]
+fn incomplete_catalog_retains_previous_rows_and_invalid_inputs_cannot_publish() {
+    use super::reconcile::Refresh;
+    use serde_json::json;
+    let input=json!({"id":8,"kind":"openai","selected":false,"now":1000,"authoritative":false,
+        "rows":[{"seen":false,"absent":false,"available":true,"checked":0,"model":"private"}],
+        "features":[{"code":false,"thinker":false,"light":false,"large":false,
+        "context":0,"knownContext":0,"priorContext":0,"output":1024,"knownOutput":0,
+        "priorOutput":0,"learned":0,"reasoning":false,"knownReasoning":false,
+        "priorReasoning":false,"tools":true}]});
+    for field in ["rows","features","authoritative"] {
+        let mut bad=input.clone();
+        bad[field]=json!("private");
+        assert!(serde_json::from_value::<Refresh>(bad).is_err());
+    }
+    let valid: Refresh=serde_json::from_value(input).unwrap();
+    assert_eq!(serde_json::to_value(valid.plan()).unwrap(),json!({
+        "actions":["keep"],"capabilities":[{"score":50,"priority":100,"context":0,
+        "output":1024,"reasoning":false,"tools":true}]}));
+}
