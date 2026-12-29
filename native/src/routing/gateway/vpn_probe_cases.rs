@@ -160,3 +160,39 @@ async fn mixed_group_probes_clear_stale_marks_and_leave_the_route_usable() {
         assert_eq!(after["routes"][0]["exhaustedUntil"].as_u64().unwrap_or(0),0);
     }
 }
+
+#[tokio::test]
+async fn successful_kilo_group_check_clears_only_the_tested_service() {
+    let _lock = VPN_TEST_LOCK.lock().await;
+    let _cleanup = ProbeCleanup;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new()
+        .route("/models", axum::routing::get(|| async {
+            axum::Json(json!({"data":[{"id":"fixture:free","isFree":true}]}))
+        }))
+        .route("/chat/completions", post(|| async {
+            ( [("content-type","text/event-stream")],
+              "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n" )
+        }));
+    tokio::spawn(async move { let _ = axum::serve(listener, app).await; });
+    for (group, id) in [("surfshark", "de-fra"), ("psiphon", "DE")] {
+        let rows = vec![(id.into(), spawn_socks5_forwarder(port).await,"192.0.2.1".into())];
+        if group == "psiphon" {
+            super::native_psiphon::set_test_instances(rows);
+        } else {
+            native_surfshark::set_test_instances(rows);
+        }
+        let until = now_ms()+60_000;
+        let (state,_dir) = make_test_state(json!({
+            "enabled":true,"providers":[{"id":"kilo","kind":"kilo","enabled":true,"baseUrl":"http://127.0.0.1:1"}],
+            "routes":[{"id":group,"kind":"proxy","url":format!("{group}://local"),"enabled":true}],
+            (group):{"enabled":true,"regions":[id],"renew":false,"spent":{"192.0.2.1":until},"kiloSpent":{"192.0.2.1":until}}
+        })).await;
+        let (_,reply) = super::native_route_test::handle(&state,&json!({"id":group,"providerId":"kilo"})).await;
+        assert_eq!(reply["chat"],"ok","{reply}");
+        let after = crate::storage::load_settings(&state.backend.state_dir).unwrap();
+        assert_eq!(spent_until_for(&after,group,"192.0.2.1",now_ms()),until);
+        assert!(after[group]["kiloSpent"]["192.0.2.1"].is_null());
+    }
+}
