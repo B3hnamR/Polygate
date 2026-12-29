@@ -47,6 +47,7 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
         return tool_wire_tests::answer(scenario);
     }
     match body["model"].as_str().unwrap() {
+        "blocked" => (StatusCode::FORBIDDEN, "refused").into_response(),
         "model-only" => (StatusCode::TOO_MANY_REQUESTS,axum::Json(json!({"error":{"scope":"model"}}))).into_response(),
         "unknown-limit" => (StatusCode::TOO_MANY_REQUESTS,"busy").into_response(),
         "gone" => (StatusCode::NOT_FOUND,"gone").into_response(),
@@ -577,3 +578,6 @@ mod pool_protocol_tests;
 
 #[path = "tool_wire_tests.rs"]
 mod tool_wire_tests;
+
+#[path = "chain_tests.rs"]
+mod chain_tests;

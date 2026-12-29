@@ -231,7 +231,7 @@ fn answer(
         headers.insert("x-polygate-chain", v);
     }
     if !skipped.is_empty()
-        && let Ok(v) = HeaderValue::from_str(&skipped.join(","))
+        && let Ok(v) = HeaderValue::from_str(&skipped.join(if chain.is_some(){", "}else{","}))
     {
         headers.insert("x-polygate-skipped", v);
     }
@@ -421,10 +421,15 @@ pub(super) async fn handle(
     );
     let max_retries = settings["retries"].as_u64().unwrap_or(1).clamp(0, 2) as usize;
     if candidates.is_empty() {
+        let reason = if chain_members.is_some() {
+            format!("No eligible models available for chain {asked_for}")
+        } else {
+            "No eligible models available".to_owned()
+        };
         return refuse(
             StatusCode::SERVICE_UNAVAILABLE,
             "models_unavailable",
-            "No eligible models available",
+            &reason,
         );
     }
 
@@ -726,7 +731,11 @@ pub(super) async fn handle(
                         limited.insert(model.provider_id.clone());
                     }
                     log.lock().unwrap_or_else(|e|e.into_inner()).skip(&model.id,last.status.as_u16(),&last.message);
-                    skipped_models.push(model.id.clone());
+                    skipped_models.push(if chain_header.is_some() {
+                        format!("{} ({status})", model.id)
+                    } else {
+                        model.id.clone()
+                    });
                     break;
                 }
                 RouteSendOutcome::RelayError { status, message, outage } => {
