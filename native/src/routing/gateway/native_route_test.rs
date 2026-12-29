@@ -112,6 +112,8 @@ fn persist_route_result(
                 "HTTP 429 · Rate limited".to_owned()
             } else if chat == "refused" {
                 "refused".to_owned()
+            } else if chat == "incomplete" {
+                "incomplete".to_owned()
             } else if status == 0 || status == 502 {
                 "unreachable".to_owned()
             } else {
@@ -230,7 +232,7 @@ async fn probe_single_exit(
                 "error":{"type":"route_unreachable","message":format!("Could not connect through {route_name}. Check the route and provider address.")}});
         };
         if !(200..300).contains(&status) {
-            return json!({"ok":false,"status":status,"chat":"unknown","provider":prov_name,"summary":format!("{route_name}: model listing failed (HTTP {status}).")});
+            return json!({"ok":false,"status":status,"chat":"unknown","provider":prov_name,"summary":format!("{route_name}: the {prov_name} model list answered HTTP {status}.")});
         }
         if chosen.is_none()
             && !state.models.all().iter().any(|m| m.provider_id == prov_id)
@@ -250,11 +252,20 @@ async fn probe_single_exit(
         }
     }
     let Some(model) = chosen else {
-        return json!({"ok":false,"status":503,"chat":"unknown","provider":prov_name,"summary":format!("{route_name}: no ready {prov_name} model to test.")});
+        return json!({"ok":false,"status":503,"chat":"unknown","provider":prov_name,"summary":format!("{route_name}: no {prov_name} model is ready.")});
     };
     let (status, chat, note) = probe_chat(state, exit, &model, &config, now).await;
     let ms = started.elapsed().as_millis() as u64;
-    json!({"ok":chat=="ok","status":status,"latency":ms,"latencyMs":ms,"chat":chat,"model":model.upstream_id,"provider":prov_name,"summary":format!("{route_name}: {prov_name} {} {note} (HTTP {status}).",model.upstream_id)})
+    let label = if model.name.trim().is_empty() { &model.upstream_id } else { &model.name };
+    let summary = match chat {
+        "ok" => format!("{route_name}: connected, and {label} answered a small {prov_name} chat request."),
+        "limited" if prov_kind == "kilo" => format!("{route_name}: {prov_name} limits anonymous use per address (HTTP {status})."),
+        "busy" if prov_kind == "kilo" => format!("{route_name}: {label} was busy (HTTP {status})."),
+        "refused" => format!("{route_name}: {prov_name} refused the request to {label} (HTTP {status})."),
+        "incomplete" => format!("{route_name}: connected, and {prov_name} accepted a small chat request to {label}, but the answer ended before it was complete."),
+        _ => format!("{route_name}: {prov_name} {label} {note} (HTTP {status})."),
+    };
+    json!({"ok":chat=="ok","status":status,"latency":ms,"latencyMs":ms,"chat":chat,"model":label,"provider":prov_name,"summary":summary})
 }
 
 pub async fn handle(state: &StandaloneState, val: &Value) -> (StatusCode, Value) {

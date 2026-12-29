@@ -607,3 +607,6 @@ async fn disconnected_manual_routes_refuse_dispatch_and_dashboard_checks_by_name
         assert!(summary.contains(name) && summary.contains("not connected"), "{report}");
     }
 }
+
+#[path = "dashboard_probe_cases.rs"]
+mod dashboard_probe_cases;
