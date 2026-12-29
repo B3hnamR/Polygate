@@ -209,3 +209,43 @@ fn paused_pool_and_paused_pins_stay_out_of_provider_standby() {
     p["routes"]["paused"] = json!(["a", "b"]);
     assert!(list(&s, &p).unwrap_err().contains("Every provider route"));
 }
+
+#[test]
+fn shared_relay_selection_rotation_and_latency_are_provider_specific() {
+    let mut s = config();
+    let cursor = AtomicUsize::new(0);
+    let first = |s: &Value, kind: &str| {
+        plan(s, &Value::Null, kind, 100, &cursor, "m", false).unwrap()[0].clone()
+    };
+    s["routes"] =
+        json!([{"id":"r","kind":"relay","enabled":true},{"id":"a","kind":"proxy","enabled":true}]);
+    s["routeId"] = json!("r");
+    for kind in ["openai", "kilo", "free"] {
+        assert_eq!(first(&s, kind), "r");
+        s["rotate"] = json!(true);
+        let mut ids = [first(&s, kind), first(&s, kind)];
+        ids.sort();
+        assert_eq!(ids, ["a", "r"]);
+        s["rotate"] = json!(false);
+    }
+    s["routes"][0]["only"] = json!("kilo");
+    for kind in ["openai", "kilo"] {
+        assert_eq!(first(&s, kind), "r");
+    }
+    let mut s = config();
+    s["routes"][0]["exhaustedUntil"] = json!(500);
+    s["exhaustedFailover"] = json!(true);
+    assert_ne!(first(&s, "free"), "direct");
+    for kind in ["openai", "kilo"] {
+        assert_eq!(first(&s, kind), "direct");
+    }
+    s["rotate"] = json!(true);
+    s["strategy"] = json!("fastest");
+    s["routes"][2]["latency"] = json!(80);
+    s["routes"][3]["latency"] = json!(0);
+    assert_eq!(first(&s, "openai"), "a");
+    s["routes"][1]["latency"] = json!(30);
+    assert_eq!(first(&s, "openai"), "c");
+    s["routes"][3]["cooldownUntil"] = json!(200);
+    assert_eq!(first(&s, "openai"), "a");
+}
