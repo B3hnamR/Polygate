@@ -497,6 +497,11 @@ tested('ported','batch1_and_batch2_routes_enforce_auth_guards_and_persist_state'
 tested('ported','web_reader_finishes_once_on_split_utf8_eof_or_sentinel','freebuff-web-reader:16')
 tested('ported','web_reader_releases_upstream_on_errors_and_cancellation','freebuff-web-reader:27 freebuff-web-reader:39 freebuff-web-reader:50 freebuff-web-reader:60')
 tested('ported','web_frames_keep_thread_ids_tool_indices_reasoning_and_failure_state','freebuff:251 freebuff:571')
+tested('ported','relay_admin_rejects_mismatched_accounts_without_network','relay-manage:64')
+tested('ported','relay_admin_tokens_stay_scoped_when_saving_and_forgetting','relay-manage:76')
+tested('ported',['relay_admin_updates_keep_existing_sites_and_workers_on_failure','vercel_admin_preserves_name_access_region_and_team','worker_cleanup_requires_confirmed_creation'],'relay-manage:91')
+tested('ported','relay_removal_checks_dependencies_legacy_names_and_provider_refusal','relay-manage:114')
+tested('ported','vercel_admin_preserves_name_access_region_and_team','relay-manage:160 relay-manage:167')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
@@ -517,6 +522,10 @@ function verifierOnly(c) {
   }
   return !body
 }
+const relayTemplates = 'scripts/check-relay-templates.mjs'
+if (!readFileSync(relayTemplates,'utf8').trim()) throw Error('Missing relay fixture')
+for (const line of [352,361,375]) decisions.set('network-regressions:'+line,['ported',relayTemplates+' (offline Node VM with simulated Bun fetch)'])
+
 const retiredAdapters=new Map([
   ['freebuff-native-session:29','Injected invalid DLL delay reply to a removed session adapter. Native session::project bounds queue delays directly.'],
   ['freebuff-native-stream:26','Duplicate slot array injected into the deleted JS DLL reader. Native Events owns its own slot array.'],
