@@ -289,6 +289,7 @@ pub(super) async fn handle(
         return invalid("Invalid JSON body");
     };
     let client_detail = json!({"body":super::request_shape::body(&request,bytes.len()),"headers":super::request_shape::headers(headers)});
+    let request_size = bytes.len();
     drop(bytes);
     let workspace_shape = protocol.input == "chat"
         && super::native_workspace::accepts_chat(&request);
@@ -591,7 +592,7 @@ pub(super) async fn handle(
                 super::route_health::Delivery {
                     root, snapshot:&settings, id:candidate_route, standby:standby.map(String::as_str),
                     now:now_ms(), ms:attempt.clock.elapsed().as_millis() as u64,
-                }.record(&outcome,wait_status);
+                }.record(&outcome,wait_status,&state.events);
             }
             if let Some(info) = outbound {
                 attempt.detail["outbound"] = info;
@@ -632,6 +633,10 @@ pub(super) async fn handle(
                         kind == "free" && super::native_routing::unscoped_free_limit(status, &text);
                     let raw_wait = super::native_retry::matching_wait(status, (wait_status, wait));
                     let address_limit = exhausted || kilo_addr_limit;
+                    if kind == "free" && status == 429 && (is_oc_limit || exhausted) {
+                        super::route_health::explain_limit(&mut last.message, exhausted, request_size,
+                            chat["messages"].as_array().map_or(0, Vec::len));
+                    }
                     // The client must see the full wait if no eligible backup answers.
                     last.retry_after = raw_wait;
                     attempt.retry_after = last.retry_after;

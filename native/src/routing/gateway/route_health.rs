@@ -4,6 +4,10 @@ use super::native_route_dispatch::RouteSendOutcome;
 use serde_json::{Value, json};
 use std::path::Path;
 
+#[path = "route_reasons.rs"]
+mod reasons;
+pub(super) use reasons::explain_limit;
+
 fn route<'a>(s: &'a Value, id: &str) -> Option<&'a Value> {
     s["routes"].as_array()?.iter().find(|r| r["id"] == id)
 }
@@ -47,7 +51,12 @@ pub(super) struct Delivery<'a> {
 }
 
 impl Delivery<'_> {
-    pub fn record(self, outcome: &RouteSendOutcome, http_status: u16) {
+    pub fn record(
+        self,
+        outcome: &RouteSendOutcome,
+        http_status: u16,
+        events: &super::native_diagnostics::EventLogbook,
+    ) {
         let Some(old) = route(self.snapshot, self.id) else {
             return;
         };
@@ -73,7 +82,7 @@ impl Delivery<'_> {
         {
             return;
         }
-        let _ = crate::storage::update_settings(self.root, |s| {
+        let result = crate::storage::update_settings(self.root, |s| {
             let standby = s["failover"] != false
                 && self.standby.is_some_and(|id| {
                     let (Some(before), Some(after)) = (route(self.snapshot, id), route(s, id))
@@ -96,8 +105,24 @@ impl Delivery<'_> {
                 return Err(());
             }
             transition(row, delivered, standby, self.now, self.ms);
-            Ok(())
+            if let RouteSendOutcome::Failed { message, .. } = outcome
+                && !delivered
+            {
+                let plain = reasons::network(message, row["kind"] == "relay");
+                row["status"] = json!(plain);
+                if row["cooldownUntil"].as_u64().unwrap_or_default() > self.now {
+                    let name = row["name"].as_str().unwrap_or(self.id);
+                    return Ok(Some(format!(
+                        "{name} is paused. {}",
+                        super::native_diagnostics::redact(message)
+                    )));
+                }
+            }
+            Ok(None)
         });
+        if let Ok(Ok(Some(message))) = result {
+            events.record("routes", message, 502);
+        }
     }
 }
 
