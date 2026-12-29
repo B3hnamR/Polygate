@@ -141,7 +141,8 @@ impl Row {
         for (sql, key) in [
             (
                 include_str!("usage_keys_daily.sql"),
-                (!r.key_id.is_empty()).then_some(r.key_id.as_str()),
+                // Keep the empty ID for the "No key" group.
+                Some(r.key_id.as_str()),
             ),
             (include_str!("usage_accounts_daily.sql"), account),
         ] {

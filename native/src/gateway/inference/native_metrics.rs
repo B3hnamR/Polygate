@@ -821,9 +821,7 @@ impl MetricsStore {
                 &mut route_map,
                 if r.route.is_empty() { "-" } else { r.route.as_str() },
             );
-            if !r.key.is_empty() {
-                bump(&mut key_map, &r.key);
-            }
+            bump(&mut key_map, if r.key.is_empty() { "No key" } else { &r.key });
             if !r.account_id.is_empty() {
                 bump(&mut account_map, &account_label(settings, &r.account_id));
             }
