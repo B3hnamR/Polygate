@@ -112,3 +112,23 @@ async fn cancelled_ip_preflight_does_not_save_or_begin_issuance() {
     assert!(!tls::runtime_status().0);
     assert!(!tls::http_listener_active());
 }
+
+#[tokio::test]
+async fn invalid_https_admin_requests_preserve_the_vault_and_listener_state() {
+    let _guard = tls::TEST_RUNTIME.lock().await;
+    let (dir, state, _, _) = crate::gateway::native_mcp_http::tests::fixture().await;
+    let original = crate::storage::load_settings(dir.path()).unwrap();
+    let revision = tls::revision();
+    for invalid in [
+        json!({"mode":"ip","ip":"192.168.1.5"}),
+        json!({"mode":"domain","domain":"not a domain"}),
+        json!({"mode":"domain","domain":"*.example.com"}),
+        json!({"mode":"custom","certPem":"x","keyPem":"y"}),
+        json!({"mode":"bogus"}),
+    ] {
+        let reply = handle_apply(&state, invalid).await;
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(crate::storage::load_settings(dir.path()).unwrap(), original);
+        assert_eq!(tls::revision(), revision);
+    }
+}
