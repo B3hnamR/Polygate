@@ -436,24 +436,37 @@ const casesTable = cases.map(c=>{
   return [c.id,c.params,c.label,c.count,...(verdict??['unverified','']),verdict?'':candidate(c)]
 })
 
+// Native replacements cover the observable policies. Worker transport itself was retired.
+const nativeChecks = new Map([
+  ['reference/access-smoke',['access_smoke_counts_only_accepted_model_calls']],
+  ['reference/token-smoke',['token_smoke_reconciles_budget_rate_cancel_and_invalid_usage',
+    'cancelled_stream_debits_partial_text_and_frees_the_unused_hold','a_token_budget_is_reserved_charged_and_saved']],
+  ['reference/dispatch-smoke',['dispatch_smoke_tracks_fractional_delays_and_independent_failure_decisions',
+    'cancelled_delivery_and_background_catalog_never_open_the_circuit']],
+  ['reference/routing-smoke',['routing_smoke_selects_retries_resolves_and_reconciles']],
+  ['vault-contract',['vault_writer_preserves_index_across_key_and_revision_failures_then_recovers',
+    'snapshot_is_independent_and_never_overwritten','vault_parity']],
+  ['vault-reader.fixture',['offline_provider_snapshot']]
+])
 const extraScripts = {
   'catalog-replies.fixture':'catalog_parity / scripted worker responses retired',
   'check-mcp-program':'supervisor_pipe_environment_and_tree / ignored until launch approved',
   'compatible-loopback.test':'compatible_redirect_drops_credentials_and_refuses_chat_replay',
   'opencode-production.fixture':'adapter_contracts / worker injection retired',
-  'pool-selection.fixture':'pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal',
+  'pool-selection.fixture':'paid_models_require_explicit_workbuddy_selection / worker response validation retired',
   'preview-reference.fixture':'provider_route_policy_controls_real_socks_destinations / preview only partially checked',
-  'reference/access-smoke':'serves_full_bun_free_admin_cookie_settings_crud_backup_and_models_flow',
-  'reference/dispatch-smoke':'dispatch_parity',
   'reference/mail-contract':'obsolete / worker-only TypeScript type compatibility',
-  'reference/routing-smoke':'routing_parity',
-  'reference/token-smoke':'input_loopback / token accounting still requires review',
-  'vault-contract':'vault_parity / disk commit and rollback tests',
-  'vault-reader.fixture':'offline_provider_snapshot',
   'verify-pool':'pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal'
 }
 const scriptTable = scripts.map(s=>{
   const id=s.file.slice(8,-3)
+  if(nativeChecks.has(id)){
+    const checks=nativeChecks.get(id)
+    for(const name of checks){
+      if([...targets.values()].filter(t=>t.fn===name).length!==1) throw Error('Missing native check '+name)
+    }
+    return [s.file,s.tests,s.assertions,'ported',checks.join(', ')]
+  }
   const ref = id.match(/^(\w+)-reference\.test$/)
   const link = extraScripts[id] || (ref ? (ref[1]==='metrics'?'offline_metrics_parity':ref[1]+'_parity') :
     s.calls.length ? 'adapter_contracts / '+s.calls.map(f=>f+' ('+bindings.get(f)+')').join(', '):'')
