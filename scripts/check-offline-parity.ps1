@@ -19,3 +19,8 @@ $report
 if ($LASTEXITCODE -ne 0 -or !($report -match '^test result: ok\. 7 passed; 0 failed;')) {
   throw 'Expected seven native offline comparisons.'
 }
+
+$interop = cargo @common --bin polygate-v2 emit_synthetic_backup_for_node_interop -- --show-output
+if ($LASTEXITCODE) {throw 'Failed to emit the synthetic backup'}
+$interop | node scripts/check-backup-interop.mjs
+if ($LASTEXITCODE) {throw 'Node backup interoperability failed'}

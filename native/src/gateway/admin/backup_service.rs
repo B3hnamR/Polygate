@@ -303,6 +303,15 @@ mod tests {
     }
     // Public interoperability vector from Node crypto using the legacy settings
     // shape. No profile, account or actual backup is involved.
+    // Only the synthetic fixture is emitted. The Node test reads this line from
+    // cargo test --show-output, without opening the desktop or a user profile.
+    #[test]
+    fn emit_synthetic_backup_for_node_interop() {
+        let data = json!({"providers":[{"id":"p1"}],"routes":[{"id":"direct"}],"keys":[]});
+        let sealed = create_backup(&data, "synthetic-backup-passphrase", "fixture").unwrap();
+        println!("PG_SYNTHETIC_BACKUP={}",sealed["content"].as_str().unwrap());
+    }
+
     #[test]
     fn legacy_node_envelope_opens_and_rejects_wrong_password() {
         let envelope = r#"{"format":"polygate-backup","version":1,"kdf":{"N":32768,"r":8,"p":1,"salt":"e3t7e3t7e3t7e3t7e3t7ew=="},"iv":"ODg4ODg4ODg4ODg4","tag":"WxGaLn4OOHV9bqi4d1MD7w==","data":"vT7e5D5W8gjSihsvjQKuJPAT0DG44tZ2UBk/dXaKGTil6IlyegP2bVrUD+QSiHkWXPhfjkB09/DM4oZRO7v1dQ=="}"#;
