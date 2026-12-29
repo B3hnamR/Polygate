@@ -782,17 +782,21 @@ pub async fn renew_from_settings(
         .filter(|&p| (1..=65535).contains(&p))
         .unwrap_or(80) as u16;
     let is_loopback_dir = directory_url.contains("127.0.0.1") || directory_url.contains("localhost");
-    let _http01_guard = match super::native_https_ops::spawn_http01_listener(http_port).await {
-        Ok(g) => Some(g),
-        Err(e) if is_loopback_dir => {
-            let _ = e;
-            None
-        }
-        Err(e) => {
-            return (
-                502,
-                json!({ "ok": false, "mode": mode, "domain": domain, "ip": ip_str, "error": e }),
-            );
+    let _http01_guard = if super::native_tls_server::serves_challenges(http_port) {
+        None
+    } else {
+        match super::native_https_ops::spawn_http01_listener(http_port).await {
+            Ok(g) => Some(g),
+            Err(e) if is_loopback_dir => {
+                let _ = e;
+                None
+            }
+            Err(e) => {
+                return (
+                    502,
+                    json!({ "ok": false, "mode": mode, "domain": domain, "ip": ip_str, "error": e }),
+                );
+            }
         }
     };
 

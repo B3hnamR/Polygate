@@ -101,7 +101,16 @@ fn generate_self_signed_p256_pem() -> (String, String) {
     let san_ext = der_seq(&[der_oid(&[2, 5, 29, 17]), der(0x04, &san_entries)]);
     let exts = der(0xa3, &der_seq(&[san_ext]));
 
-    let tbs = der_seq(&[version, serial, sig_alg.clone(), name.clone(), validity, name, spki, exts]);
+    let tbs = der_seq(&[
+        version,
+        serial,
+        sig_alg.clone(),
+        name.clone(),
+        validity,
+        name,
+        spki,
+        exts,
+    ]);
     let sig = kp.sign(&rng, &tbs).unwrap();
     let mut sig_bit = vec![0u8];
     sig_bit.extend_from_slice(sig.as_ref());
@@ -139,7 +148,14 @@ async fn serves_live_https_with_hsts_over_loopback() {
         }
     });
 
-    let bound = start_or_reload(router, dir.path(), &settings)
+    let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirect = http.local_addr().unwrap().port();
+    drop(http);
+    let mut settings = settings;
+    settings["https"]["redirect"] = json!(true);
+    settings["https"]["httpPort"] = json!(redirect);
+    settings["https"]["domain"] = json!("localhost");
+    let bound = start_or_reload(router.clone(), dir.path(), &settings)
         .await
         .expect("HTTPS listener should bind on loopback");
     assert!(runtime_status().0);
@@ -164,6 +180,74 @@ async fn serves_live_https_with_hsts_over_loopback() {
     let body: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(body["ok"], true);
 
+    settings["https"]["port"] = json!(bound.port());
+    let busy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let occupied = busy.local_addr().unwrap().port();
+    let plain = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let url = format!("http://127.0.0.1:{redirect}/catalog");
+    for (field, bad) in [
+        ("port", json!(occupied)),
+        ("port", json!(70000)),
+        ("httpPort", json!(occupied)),
+        ("keyPem", json!("invalid")),
+    ] {
+        let mut changed = settings.clone();
+        changed["https"][field] = bad;
+        assert!(
+            start_or_reload(Router::new(), dir.path(), &changed)
+                .await
+                .is_err()
+        );
+        assert_eq!(runtime_status().1, Some(bound.to_string()));
+        assert!(super::native_tls_server::serves_challenges(redirect));
+        let answer = plain
+            .get(&url)
+            .header("host", "localhost")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), 308);
+        assert_eq!(
+            answer.headers()["location"],
+            format!("https://localhost:{}/catalog", bound.port())
+        );
+        let fresh = reqwest::Client::builder()
+            .no_proxy()
+            .danger_accept_invalid_certs(true)
+            .build()
+            .unwrap();
+        assert_eq!(
+            fresh
+                .get(format!("https://{bound}/health"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+    }
+    assert_eq!(
+        start_or_reload(router, dir.path(), &settings)
+            .await
+            .unwrap(),
+        bound
+    );
+    let token = "fixture-challenge-123456";
+    super::native_acme::set_http01_challenge(token, "fixture.authorization").unwrap();
+    let answer = plain
+        .get(format!(
+            "http://127.0.0.1:{redirect}/.well-known/acme-challenge/{token}"
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.text().await.unwrap(), "fixture.authorization");
+    super::native_acme::clear_http01_challenge(token);
     stop();
     assert!(!runtime_status().0);
+    assert!(!super::native_tls_server::serves_challenges(redirect));
 }

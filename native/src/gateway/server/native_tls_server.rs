@@ -28,6 +28,9 @@ use tower::ServiceExt;
 #[derive(Default)]
 struct TlsRuntime {
     router: Option<Router>,
+    revision: u64,
+    tls_socket: Option<Arc<TcpListener>>,
+    http_socket: Option<Arc<TcpListener>>,
     tls_task: Option<JoinHandle<()>>,
     http_task: Option<JoinHandle<()>>,
     bound_addr: Option<SocketAddr>,
@@ -43,10 +46,9 @@ fn runtime() -> &'static Mutex<TlsRuntime> {
 /// Parses PEM certificate chain and private key into a `rustls::ServerConfig`
 /// using the `ring` crypto provider with `h2` and `http/1.1` ALPN.
 pub fn build_server_config(cert_pem: &str, key_pem: &str) -> Result<Arc<ServerConfig>, String> {
-    let certs: Vec<CertificateDer<'static>> =
-        CertificateDer::pem_slice_iter(cert_pem.as_bytes())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| format!("Invalid certificate PEM: {e}"))?;
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Invalid certificate PEM: {e}"))?;
     if certs.is_empty() {
         return Err("Certificate PEM contains no certificates".to_owned());
     }
@@ -67,12 +69,16 @@ pub fn build_server_config(cert_pem: &str, key_pem: &str) -> Result<Arc<ServerCo
 
 pub fn register_router(router: Router) {
     if let Ok(mut rt) = runtime().lock() {
+        rt.revision = rt.revision.wrapping_add(1);
         rt.router = Some(router);
     }
 }
 
 pub fn stop() {
     if let Ok(mut rt) = runtime().lock() {
+        rt.revision = rt.revision.wrapping_add(1);
+        rt.tls_socket = None;
+        rt.http_socket = None;
         if let Some(h) = rt.tls_task.take() {
             h.abort();
         }
@@ -86,7 +92,9 @@ pub fn stop() {
 
 pub(super) fn http_listener_active() -> bool {
     runtime().lock().is_ok_and(|rt| {
-        rt.http_task.as_ref().is_some_and(|task| !task.is_finished())
+        rt.http_task
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
     })
 }
 
@@ -112,7 +120,7 @@ fn store_id_for_mode(mode: &str) -> &'static str {
 }
 
 fn spawn_http_challenge_redirect_listener(
-    listener: TcpListener,
+    listener: Arc<TcpListener>,
     allowed_hosts: Vec<String>,
     https_port: u16,
 ) -> JoinHandle<()> {
@@ -130,7 +138,8 @@ fn spawn_http_challenge_redirect_listener(
                         let path = req.uri().path();
                         if req.method() == hyper::Method::GET
                             && let Some(token) = path.strip_prefix("/.well-known/acme-challenge/")
-                            && let Some(key_auth) = super::native_acme::lookup_http01_challenge(token)
+                            && let Some(key_auth) =
+                                super::native_acme::lookup_http01_challenge(token)
                         {
                             let resp = Response::builder()
                                 .status(StatusCode::OK)
@@ -139,7 +148,10 @@ fn spawn_http_challenge_redirect_listener(
                                 .unwrap_or_else(|_| Response::new(Body::empty()));
                             return Ok::<_, Infallible>(resp);
                         }
-                        let req_host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok());
+                        let req_host = req
+                            .headers()
+                            .get(header::HOST)
+                            .and_then(|v| v.to_str().ok());
                         let refs: Vec<&str> = hosts.iter().map(String::as_str).collect();
                         let pq = req
                             .uri()
@@ -169,19 +181,61 @@ fn spawn_http_challenge_redirect_listener(
     })
 }
 
+pub(super) fn serves_challenges(port: u16) -> bool {
+    runtime().lock().is_ok_and(|rt| {
+        rt.http_socket
+            .as_ref()
+            .and_then(|s| s.local_addr().ok())
+            .is_some_and(|a| a.port() == port)
+            && rt.http_task.as_ref().is_some_and(|t| !t.is_finished())
+    })
+}
+
+async fn prepare_socket(
+    host: &str,
+    port: u16,
+    current: Option<Arc<TcpListener>>,
+) -> Result<Arc<TcpListener>, String> {
+    let addresses = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("Cannot resolve listener address: {e}"))?
+        .collect::<Vec<_>>();
+    if let Some(socket) = current
+        && socket.local_addr().is_ok_and(|a| addresses.contains(&a))
+    {
+        return Ok(socket);
+    }
+    TcpListener::bind(addresses.as_slice())
+        .await
+        .map(Arc::new)
+        .map_err(|e| format!("Cannot bind listener on {host}:{port}: {e}"))
+}
+
 /// Starts or reloads the native TLS listener from `settings.https` and on-disk PEMs.
 pub async fn start_or_reload(
     router: Router,
     state_dir: &Path,
     settings: &Value,
 ) -> Result<SocketAddr, String> {
-    stop();
+    let (revision, current_tls, current_http) = {
+        let rt = runtime().lock().map_err(|_| "TLS runtime unavailable")?;
+        (rt.revision, rt.tls_socket.clone(), rt.http_socket.clone())
+    };
     let https = settings.get("https").unwrap_or(&Value::Null);
     let mode = https.get("mode").and_then(Value::as_str).unwrap_or("off");
     if mode == "off" {
         return Err("https_disabled".to_owned());
     }
-    let port = https.get("port").and_then(Value::as_u64).unwrap_or(443) as u16;
+    fn port_number(https: &Value, key: &str, default: u16) -> Result<u16, String> {
+        match https.get(key) {
+            None => Ok(default),
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .ok_or_else(|| format!("Invalid {key}")),
+        }
+    }
+    let port = port_number(https, "port", 443)?;
     let bind_host = https
         .get("bindHost")
         .and_then(Value::as_str)
@@ -194,10 +248,7 @@ pub async fn start_or_reload(
         .get("redirect")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let http_port = https
-        .get("httpPort")
-        .and_then(Value::as_u64)
-        .unwrap_or(if redirect { 80 } else { 0 }) as u16;
+    let http_port = port_number(https, "httpPort", if redirect { 80 } else { 0 })?;
     let domain = https
         .get("domain")
         .and_then(Value::as_str)
@@ -211,7 +262,8 @@ pub async fn start_or_reload(
         .trim()
         .to_owned();
 
-    let (disk_cert, disk_key) = super::native_acme::read_pem_pair(state_dir, store_id_for_mode(mode));
+    let (disk_cert, disk_key) =
+        super::native_acme::read_pem_pair(state_dir, store_id_for_mode(mode));
     let cert_pem = disk_cert
         .filter(|s| !s.is_empty())
         .or_else(|| {
@@ -234,13 +286,33 @@ pub async fn start_or_reload(
         .ok_or_else(|| "No TLS private key PEM available".to_owned())?;
 
     let tls_cfg = build_server_config(&cert_pem, &key_pem)?;
-    let listener = TcpListener::bind((bind_host.as_str(), port))
-        .await
-        .map_err(|e| format!("Cannot bind HTTPS listener on {bind_host}:{port}: {e}"))?;
+    let listener = prepare_socket(&bind_host, port, current_tls).await?;
     let local_addr = listener
         .local_addr()
         .map_err(|e| format!("Cannot read HTTPS bound address: {e}"))?;
 
+    let http_socket = if redirect && http_port > 0 {
+        if http_port == local_addr.port() {
+            return Err("Use different HTTP and HTTPS ports.".into());
+        }
+        Some(prepare_socket(&bind_host, http_port, current_http).await?)
+    } else {
+        None
+    };
+    // Nothing is stopped until both sockets are available. Commit without awaiting.
+    let mut rt = runtime().lock().map_err(|_| "TLS runtime unavailable")?;
+    if rt.revision != revision {
+        return Err("HTTPS configuration changed during reload.".into());
+    }
+    rt.revision = revision.wrapping_add(1);
+    if let Some(task) = rt.tls_task.take() {
+        task.abort();
+    }
+    if let Some(task) = rt.http_task.take() {
+        task.abort();
+    }
+    rt.tls_socket = Some(listener.clone());
+    rt.http_socket = http_socket.clone();
     let acceptor = TlsAcceptor::from(tls_cfg);
     let tls_task = tokio::spawn(async move {
         loop {
@@ -259,7 +331,9 @@ pub async fn start_or_reload(
                     async move {
                         let (parts, body) = req.into_parts();
                         let mut axum_req = Request::from_parts(parts, Body::new(body));
-                        axum_req.extensions_mut().insert(axum::extract::ConnectInfo(peer));
+                        axum_req
+                            .extensions_mut()
+                            .insert(axum::extract::ConnectInfo(peer));
                         let mut resp = match app.oneshot(axum_req).await {
                             Ok(r) => r,
                             Err(e) => match e {},
@@ -280,31 +354,14 @@ pub async fn start_or_reload(
         }
     });
 
-    let mut http_task = None;
-    if redirect && http_port > 0 && http_port != local_addr.port() {
-        let mut hosts = Vec::new();
-        if !domain.is_empty() {
-            hosts.push(domain);
-        }
-        if !ip.is_empty() {
-            hosts.push(ip);
-        }
-        if let Ok(http_listener) = TcpListener::bind((bind_host.as_str(), http_port)).await {
-            http_task = Some(spawn_http_challenge_redirect_listener(
-                http_listener,
-                hosts,
-                local_addr.port(),
-            ));
-        }
-    }
-
-    if let Ok(mut rt) = runtime().lock() {
-        rt.tls_task = Some(tls_task);
-        rt.http_task = http_task;
-        rt.bound_addr = Some(local_addr);
-        rt.active = true;
-        rt.last_error.clear();
-    }
+    rt.http_task = http_socket.map(|socket| {
+        let hosts = [domain, ip].into_iter().filter(|s| !s.is_empty()).collect();
+        spawn_http_challenge_redirect_listener(socket, hosts, local_addr.port())
+    });
+    rt.tls_task = Some(tls_task);
+    rt.bound_addr = Some(local_addr);
+    rt.active = true;
+    rt.last_error.clear();
     Ok(local_addr)
 }
 
@@ -331,8 +388,6 @@ pub async fn reload_registered(state_dir: &Path) -> Result<Option<SocketAddr>, S
         Err(e) => {
             if let Ok(mut rt) = runtime().lock() {
                 rt.last_error = e.clone();
-                rt.active = false;
-                rt.bound_addr = None;
             }
             Err(e)
         }
