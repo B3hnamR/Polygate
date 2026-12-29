@@ -23,7 +23,7 @@ export function parseWorkbuddyCatalog(doc:any){
       reasoning:row.supports_reasoning===true||row.reasoning===true,
       tool_call:row.supports_tool_call===true||row.tool_call===true,
       ...(row.supports_images===true||(Array.isArray(row.modalities?.input)&&row.modalities.input.includes('image'))?{modalities:{input:['text','image']}}:{}),
-      paidVariantOf:text(row.paid_variant_of),credits:text(row.credits),promo:text(row.promo_label),promoCredits:text(row.promo_credits),
+      paidVariantOf:text(row.paid_variant_of),credits:text(row.credits),promo:text(row.promo_label),promoCredits:text(row.promo_credits??row.promoCredits),
       tier:text(row.tier),vendor:text(row.vendor)};
   });
 }
@@ -39,6 +39,7 @@ async function catalogFor(a:BuddyAccount,route:string){
     paid_variant_of:m.paidVariantOf||m.paid_variant_of}))});
   if(!pool().accounts.includes(a)||!eligible(a))return [];
   a.models=catalog.map(m=>m.id);
+  a.freeModels=catalog.filter(m=>m.credits==='x0.00'||m.promoCredits==='x0.00').map(m=>m.id);
   return catalog;
 }
 export async function workbuddyCatalog(_p:Provider,route:string){
@@ -61,7 +62,7 @@ export async function inspectWorkbuddy(p:Provider){
     zeroCredit:ready.filter(a=>a.credits===0).length,reauth:all.filter(a=>a.disabled).length,
     cn:catalog.some(m=>m.region==='CN'),global:catalog.some(m=>m.region==='Global')}};
 }
-const candidates=(id:string)=>pool().accounts.filter(a=>eligible(a)&&a.credits!==0&&id.startsWith(region(a)+':')&&a.models?.includes(id));
+const candidates=(id:string)=>pool().accounts.filter(a=>eligible(a)&&(a.credits!==0||a.freeModels?.includes(id))&&id.startsWith(region(a)+':')&&a.models?.includes(id));
 export function workbuddyCapacity(p:Provider,id:string){
   routeForProvider(p,id,true);
   return {available:candidates(id).length,total:pool().accounts.length};
@@ -77,6 +78,8 @@ function choose(id:string,excluded?:Set<BuddyAccount>){
   if(pool().strategy==='round_robin'){
     const index=(cursors.get(id)||0)%list.length;cursors.set(id,index+1);return list[index];
   }
+  if(pool().strategy==='lru')
+    return [...list].sort((a,b)=>(a.lastUsed||0)-(b.lastUsed||0)||(active.get(a)||0)-(active.get(b)||0))[0];
   const weights=list.map(a=>Math.sqrt(Math.max(1,a.credits??1))/(1+(active.get(a)||0)));
   let draw=Math.random()*weights.reduce((a,b)=>a+b,0);
   return list.find((_,i)=>(draw-=weights[i])<=0)||list[0];
@@ -87,6 +90,7 @@ export async function workbuddyChat(id:string,body:any,signal:AbortSignal,route:
     const picked=choose(id,tried);
     if(!picked)throw new GatewayError('No active WorkBuddy account offers this model. Refresh the catalog.',503,'provider_unavailable');
     const a:BuddyAccount=picked;
+    a.lastUsed=Date.now();
     tried.add(a);
     let retriedAuth=false;
     while(true){

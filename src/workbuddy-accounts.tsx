@@ -11,7 +11,7 @@ type WorkbuddyAccount=BaseAccount & {cooldown?:number;selected?:boolean;exceeded
 type Entry={time:string;before:number|null;after:number|null;delta:number|null};
 type Props={onImported?:()=>void;onChanged?:()=>void;qwen:boolean;onChange:(available:boolean)=>void};
 const status=(a:WorkbuddyAccount)=>a.disabled?'Sign in required':a.paused?'Paused':a.exceeded?'Quota exhausted':(a.cooldown||0)>Date.now()?'Cooling down · '+Math.ceil((a.cooldown!-Date.now())/1000)+'s':a.selected?'Selected':a.active?a.active+' running':'Active';
-const modes:Record<string,string>={weighted:'Weighted',round_robin:'Round robin',sequential:'Sequential'};
+const modes:Record<string,string>={weighted:'Weighted',round_robin:'Round robin',sequential:'Sequential',lru:'Least recently used'};
 export function WorkbuddyAccounts({onChange,qwen,onImported,onChanged}:Props){
   const [revision,bump]=useState(0);
   const [,tick]=useState(0);
@@ -101,6 +101,13 @@ export function WorkbuddyAccounts({onChange,qwen,onImported,onChanged}:Props){
           await load();setEntries(null);
         }
       })}><RefreshCw size={15} className={busy?'spin':''}/>{accounts?'Refresh accounts':'Manage accounts'}</Button>
+      {!qwen&&<Button disabled={busy||!accounts?.some(a=>!a.disabled)} onClick={()=>void run(async()=>{
+        const r=await request('checkin');
+        const available=await load();onChange(available);onChanged?.();bump(x=>x+1);
+        const rows=r.results as {claimed?:boolean;already?:boolean;inactive?:boolean;error?:string}[];
+        const claimed=rows.filter(x=>x.claimed).length,already=rows.filter(x=>x.already).length,inactive=rows.filter(x=>x.inactive).length,failed=rows.filter(x=>x.error).length;
+        setNotice(`Daily check-in: ${claimed} claimed, ${already} already claimed${inactive?`, ${inactive} inactive campaign`:''}${failed?`, ${failed} failed`:''}.`);
+      })}>Claim daily bonus</Button>}
       {!qwen&&<Select aria-label="Sign-in site" value={site} disabled={busy||!!login} onChange={setSite}>
         <option value="intl">Global</option><option value="cn">China</option><option value="workbuddy">WorkBuddy legacy</option>
       </Select>}
@@ -171,7 +178,7 @@ export function PoolScheduling({qwen}:{qwen:boolean}){
         const r=await request('saveSchedule',{previous,strategy});setPrevious(r.strategy);
         setNotice('Scheduling saved.');
       })}>Save scheduling</Button>
-      <small>Applies to all PolyGate clients. {strategy==='weighted'?'Prefer available credits and fewer active requests.':strategy==='round_robin'?'Take turns among eligible accounts.':'Stay on one account while eligible.'}</small>
+      <small>Applies to all PolyGate clients. {strategy==='weighted'?'Prefer available credits and fewer active requests.':strategy==='round_robin'?'Take turns among eligible accounts.':strategy==='lru'?'Rotate to the least recently used eligible account.':'Stay on one account while eligible.'}</small>
     </div>}
     {busy&&!previous&&<p className="wb-note">Loading…</p>}
     {error&&<div className="wb-note pg-error" role="alert">{error} <Button onClick={load}>Reload</Button></div>}

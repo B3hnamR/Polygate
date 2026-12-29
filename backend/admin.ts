@@ -185,7 +185,7 @@ export async function admin(req:IncomingMessage,res:ServerResponse,pathname:stri
   if(pathname==='/admin/updates/check'&&method==='POST'){await readJson(req);return json(res,200,await checkForUpdates(true));}
   if(pathname==='/admin/state'&&method==='GET'){
     const qReady=(settings.qwenwork?.accounts||[]).filter(a=>!a.paused&&!a.disabled&&!a.exceeded&&a.credits!==0&&(a.cooldown||0)<=Date.now()).length;
-    const wReady=(settings.workbuddy?.accounts||[]).filter(a=>!a.paused&&!a.disabled&&a.credits!==0).length;
+    const wReady=(settings.workbuddy?.accounts||[]).filter(a=>!a.paused&&!a.disabled&&(a.credits!==0||a.freeModels?.length)).length;
     return json(res,200,{settings:publicSettings(),surfsharkEnabled:Boolean(settings.surfshark?.enabled),inboxWarnings:(['zai','qwenwork'] as const).filter(kind=>{
       const mail=settings[kind]?.mail;
       return mail?.inboxUrl&&!mail.inboxOk&&(kind==='zai'||!settings.qwenwork?.mailProvider||settings.qwenwork.mailProvider==='cloudflare');
