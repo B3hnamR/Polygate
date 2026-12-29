@@ -164,7 +164,11 @@ tested('ported','interleaved_choices_keep_independent_text_and_finish_reasons','
 tested('ported','current_password_checks_share_login_failures_and_clear_only_on_commit','password-throttle:10 password-throttle:21 password-throttle:30 password-throttle:41')
 tested('ported','protect_last_provider_exit_including_legacy_and_paused_pins','direct-off:56')
 tested('ported','active_and_last_permanent_exits_cannot_be_disabled','direct-off:28')
-tested('partial','active_and_last_permanent_exits_cannot_be_disabled','direct-off:36')
+tested('ported','mapped_and_native_local_hosts_have_the_same_policy','direct-off:20')
+tested('ported',['dashboard_and_planner_agree_on_direct_backup_permission','saved_direct_toggle_and_disabled_mcp_pin_never_leak_to_direct'],'direct-off:36')
+tested('ported','global_rotation_honors_latency_scope_and_direct_consent','core:78')
+tested('ported','incompatible_selected_and_explicit_exits_never_reach_free_provider','network-regressions:121')
+tested('ported','paused_pool_and_paused_pins_stay_out_of_provider_standby','network-regressions:133')
 tested('ported','pinned_order_refusal_and_legacy_backup_scope','provider-routes:17')
 tested('covered','legacy_aliases_match_exactly_and_invalid_kinds_stay_qualified','model-grant-metadata:86 model-grant-metadata:155')
 tested('ported','vault_preserves_grant_scope_when_catalog_ids_disappear_or_collide','model-grant-metadata:28 model-grant-metadata:36 model-grant-metadata:48 model-grant-metadata:136')
@@ -176,11 +180,16 @@ tested('ported','seals_opens_strips_admin_and_ephemeral_routes','backup:18')
 tested('ported','backup_replaces_routes_preserves_current_password_and_restores_admission_limits','backup:35 backup:101')
 tested('ported','performance_weights_tokens_by_time_and_omits_empty_minutes','metrics-route:83')
 tested('ported','uptime_uses_observed_minutes_and_separates_provider_failures','metrics-route:100')
-tested('partial','usage_windows_labels_and_ties','usage:8 usage:23')
+tested('ported',['persisted_usage_keeps_zero_days_labels_and_totals_after_log_pruning','usage_windows_labels_and_ties'],'usage:8 usage:20 usage:23')
+tested('ported',['settlement_consumes_callback_once_per_independent_attempt','gateway_rollups_commit_once_and_split_attempt_costs_by_model_and_route'],'attempt-usage:4')
+tested('ported',['invalid_report_preserves_estimate_and_rounds_fractional_output','refusal_usage_accepts_zero_and_falls_back_per_counter'],'attempt-usage:21')
+tested('ported','resumed_choice_invalidates_provisional_token_totals','attempt-usage:34')
+// Direct Rust calls cannot inject a malformed JS return array. Validate the output permutation.
+tested('ported',['qwen_schedule_is_a_permutation_of_ready_accounts','honors_credit_weight_and_concurrent_load','adapter_contracts'],'provider-schedule:5')
 tested('ported','access_checks_expiry_budget_identity_and_dashboard_authority','mcp-access-policy:5')
 tested('partial','exact_consent_and_key_grants_intersect','mcp-access-policy:17')
 tested('partial','program_preserves_literal_arguments_and_working_directory','mcp-program:4 mcp-program:16')
-tested('partial','retirement_is_idempotent_and_preserves_external_clients','retired-workspace:5')
+tested('ported','retirement_is_idempotent_and_preserves_external_clients','retired-workspace:5')
 tested('partial','model_loopback','model-writer:19 model-writer:39')
 tested('partial','catalog_preferences_and_cooldowns_survive_concurrent_provider_refresh','catalog-reconciliation:22')
 tested('ported','multi_attempt_rollup_is_atomic_and_rejects_duplicate_debits','activity-transaction:6')
@@ -205,8 +214,14 @@ tested('ported','relay_rollups_survive_pruning_and_count_each_exit_once','relay-
 tested('ported','relay_limit_counts_one_spell_and_does_not_claim_success','relay-manage:147')
 tested('partial','relay_targets_are_public_https_domains_only','relay-reach:6')
 tested('partial','remove_spare_exit_from_pins_but_keep_mcp_route','relay-manage:48')
-tested('partial','unavailable_and_tried_rows_do_not_take_turns','network-choice:10')
-tested('partial','pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal','proxy-engine:47')
+tested('ported',['network_policy_keeps_standby_order_and_large_cursor_precision','unavailable_and_tried_rows_do_not_take_turns'],'network-choice:10')
+tested('ported','pasted_lists_preserve_input_order_and_protocol_preference','proxy-engine:27')
+tested('ported','imported_proxy_formats_preserve_range_and_json_order','proxy-engine:78')
+tested('ported','socks_scheme_and_credentials_define_version_and_dns_mode','proxy-engine:73')
+tested('ported','socks4a_domain_and_literal_have_distinct_wire_forms','proxy-engine:102')
+tested('ported','credential_delimiters_keep_the_validated_proxy_authority','network-regressions:63')
+tested('ported','trace_and_no_content_probes_require_the_expected_response','proxy-engine:118')
+tested('partial',['verified_pool_keeps_latency_order_after_reload_and_removal','pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal'],'proxy-engine:47')
 tested('ported','kilo_refresh_reconciles_only_successful_catalogs','catalog-reconciliation:43')
 tested('partial','kilo_refresh_reconciles_only_successful_catalogs','catalog-reconciliation:47')
 tested('ported','saved_direct_toggle_and_disabled_mcp_pin_never_leak_to_direct','direct-off:49 direct-off:61')
@@ -286,6 +301,7 @@ tested('ported','active_edits_release_holds_and_charge_only_surviving_keys','tok
 // Each of these fixtures injected a faulty response into a deleted TS-to-DLL
 // callback. No RPC, provider or wire response was the source of the bad data.
 const retiredCallbacks = {
+  'network-choice:22':'JS snapshot redaction and injected invalid route indices. Rust selects indices internally.',
   'dashboard-session:15':'invalid byte count, exception or non-boolean validator',
   'dashboard-throttle:22':'non-integer or negative DesktopGate callback',
   'deepai-request-bridge:13':'substituted model, storage or stream flag from converter',
