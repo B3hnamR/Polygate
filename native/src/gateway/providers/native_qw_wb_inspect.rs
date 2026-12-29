@@ -77,6 +77,7 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
     let mut catalog: Vec<Value> = Vec::new();
     let mut catalog_errors: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::<String>::new();
+    let mut paid_by_account = std::collections::HashMap::<String, Vec<String>>::new();
     let mut account_updates: Vec<(String, Vec<String>, Map<String, Value>)> = Vec::new();
     let accounts: Vec<Value> = settings
         .get(provider)
@@ -271,10 +272,16 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
                         let id = format!("{region}:{raw_id}");
                         ids.push(id.clone());
                         by_raw.insert(raw_id.to_owned(), m.clone());
+                        let paid = ["paidVariantOf", "paid_variant_of"].iter()
+                            .filter_map(|k| m[*k].as_str()).map(str::trim).find(|v| !v.is_empty());
+                        if paid.is_some() {
+                            paid_by_account.entry(uid.clone()).or_default().push(id.clone());
+                        }
                         if seen.insert(id.clone()) {
                             catalog.push(json!({
                                 "id": id,
                                 "name": m.get("name").and_then(Value::as_str).unwrap_or(&id),
+                                "paidVariantOf": paid,
                                 "region": if region == "cn" { "CN" } else { "Global" },
                                 "context_length": m.get("maxInputTokens").and_then(Value::as_u64).unwrap_or(0),
                                 "maxOutput": m.get("maxOutputTokens").and_then(Value::as_u64).unwrap_or(0),
@@ -357,6 +364,7 @@ pub(super) async fn handle_inspect(state: &StandaloneState, provider: &str, now:
                     obj.insert("formats".into(), Value::Object(formats));
                 } else {
                     obj.insert("models".into(), json!(ids));
+                    obj.insert("paidModelIds".into(), json!(paid_by_account.remove(&uid).unwrap_or_default()));
                 }
             }
         }

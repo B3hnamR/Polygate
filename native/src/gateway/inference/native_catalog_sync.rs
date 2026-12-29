@@ -495,11 +495,13 @@ pub async fn sync_from_settings(
                 }
                 let mut saved_ids: Vec<String> = Vec::new();
                 let mut seen = HashSet::new();
+                let mut paid = HashSet::new();
                 if let Some(arr) = settings.pointer("/workbuddy/accounts").and_then(Value::as_array) {
                     for acct in arr {
                         if !acct.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
                             continue;
                         }
+                        paid.extend(extract_string_list(acct.get("paidModelIds")));
                         for mid in extract_string_list(acct.get("models")) {
                             if seen.insert(mid.clone()) {
                                 saved_ids.push(mid);
@@ -509,7 +511,7 @@ pub async fn sync_from_settings(
                 }
                 let mut keep = HashSet::new();
                 for mid in saved_ids {
-                    if !is_selected("workbuddy", &mid, &selected) {
+                    if (selected.is_empty() && paid.contains(&mid)) || !is_selected("workbuddy", &mid, &selected) {
                         continue;
                     }
                     let full = format!("workbuddy/{mid}");
@@ -527,7 +529,7 @@ pub async fn sync_from_settings(
                     keep.insert(full);
                     total += 1;
                 }
-                if !keep.is_empty() {
+                if !seen.is_empty() {
                     models.retain_provider_models("workbuddy", &keep);
                 }
             }
@@ -775,6 +777,25 @@ mod tests {
     use axum::{Router, routing::get};
     use serde_json::json;
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn workbuddy_sync_requires_explicit_paid_models_and_drops_stale_choices() {
+        let reg = ModelRegistry::default();
+        let providers = ProviderRegistry::default();
+        let proxies = super::super::proxy_pool::ProxyPool::default();
+        let client = reqwest::Client::new();
+        for (selected, expected) in [(json!(["workbuddy/global:p"]),1),(json!([]),0),
+            (json!(["global:p"]),1),(json!(["unknown"]),0)] {
+            let settings=json!({"providers":[{"id":"workbuddy","enabled":true,"selected":selected}],
+                "workbuddy":{"accounts":[{"models":["global:p"],"paidModelIds":["global:p"]},
+                    {"enabled":false,"models":["global:off"]}]}});
+            let (n,errors)=sync_from_settings(&client,&providers,&reg,&proxies,&settings,None,1).await;
+            assert!(errors.is_empty());
+            assert_eq!(n,expected);
+            assert_eq!(reg.get("workbuddy/global:p").is_some(),expected==1);
+            assert!(reg.get("workbuddy/global:off").is_none());
+        }
+    }
 
     #[tokio::test]
     async fn discovers_kilo_and_openai_models_into_registry() {
