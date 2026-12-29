@@ -337,8 +337,15 @@ pub async fn try_handle(
             Some(super::direct::json_response(status, doc))
         }
         (&Method::POST, "/admin/relays/token/forget") => {
-            let val = read_json(body).await.unwrap_or(json!({}));
-            let platform = val.get("platform").and_then(Value::as_str).unwrap_or("");
+            let val = match read_json(body).await {
+                Ok(v) if v.is_object() => v,
+                _ => return Some(bad_req("bad_json")),
+            };
+            let platform = match val.get("platform") {
+                Some(Value::String(p)) if !p.trim().is_empty() => p.as_str(),
+                None => "",
+                _ => return Some(bad_req("bad_platform")),
+            };
             let Some(mut settings) = crate::storage::load_settings(&state.backend.state_dir) else {
                 return Some(bad_req("no_settings"));
             };
@@ -348,6 +355,9 @@ pub async fn try_handle(
                         obj.clear();
                     } else {
                         obj.remove(platform);
+                    }
+                    if obj.is_empty() && let Some(root) = settings.as_object_mut() {
+                        root.remove(field);
                     }
                 }
             }

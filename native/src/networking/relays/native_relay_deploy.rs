@@ -27,8 +27,15 @@ pub struct Endpoints {
     pub worker_streak: usize,
 }
 
+#[cfg(test)]
+tokio::task_local! {pub(super) static TEST_ENDPOINTS: Endpoints;}
+
 impl Default for Endpoints {
     fn default() -> Self {
+        #[cfg(test)]
+        if let Ok(endpoints) = TEST_ENDPOINTS.try_with(Clone::clone) {
+            return endpoints;
+        }
         Self {
             vercel: "https://api.vercel.com".into(),
             netlify: "https://api.netlify.com/api/v1".into(),

@@ -586,3 +586,156 @@ async fn interrupted_upload_never_deletes_unconfirmed_resources() {
         assert!(log.iter().all(|c| c.method != Method::DELETE));
     }
 }
+
+async fn admin(
+    m: &Mock,
+    state: &crate::gateway::native_server::StandaloneState,
+    path: &str,
+    data: Value,
+    status: u16,
+) -> Value {
+    use crate::gateway::{native_net_misc_routes::try_handle, native_relay_deploy::TEST_ENDPOINTS};
+    let response = TEST_ENDPOINTS
+        .scope(
+            m.ep.clone(),
+            try_handle(
+                state,
+                &Method::POST,
+                &format!("/admin/relays/{path}"),
+                axum::body::Body::from(data.to_string()),
+            ),
+        )
+        .await
+        .unwrap();
+    let code = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), 65536)
+        .await
+        .unwrap();
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(code, status, "{doc}");
+    assert!(!doc.to_string().contains(TOKEN));
+    doc
+}
+#[tokio::test]
+async fn relay_admin_tokens_are_opt_in_masked_reusable_and_revocable() {
+    use crate::gateway::{admin_read::public_settings, native_mcp_http::tests::fixture};
+    let (dir, state, _, _) = fixture().await;
+    let load = || crate::storage::load_settings(dir.path()).unwrap();
+    let regions = ["fra1", "iad1", "cdg1", "arn1", "dub1"];
+    let mut replies = vec![];
+    for region in regions {
+        replies.extend([
+            (404, json!({})),
+            (
+                200,
+                json!({"readyState":"READY","alias":[format!("relay-{region}.vercel.app")]}),
+            ),
+            (200, json!({})),
+        ]);
+    }
+    replies.extend([
+        (
+            200,
+            json!({"teams":[{"id":"t1","slug":"me","billing":{"plan":"pro"}}]}),
+        ),
+        (200, json!({"projects":[]})),
+    ]);
+    let m = Mock::verifying(replies).await;
+    for (index, region) in regions.iter().enumerate() {
+        let mut request =
+            json!({"platform":"vercel","region":region,"name":format!("relay-{region}")});
+        if index < 2 {
+            request["token"] = json!(TOKEN);
+            request["remember"] = json!(index == 1);
+        } else {
+            request["useSaved"] = json!(true);
+        }
+        admin(&m, &state, "deploy", request, 200).await;
+        let s = load();
+        if index == 0 {
+            assert!(s.get("deployTokens").is_none());
+        } else {
+            assert_eq!(s["deployTokens"]["vercel"], TOKEN);
+            let shown = public_settings(&s);
+            assert_eq!(shown["deployTokens"]["vercel"], "••••••••");
+            assert!(!shown.to_string().contains(TOKEN));
+            assert!(
+                !String::from_utf8_lossy(
+                    &std::fs::read(dir.path().join("settings.vault")).unwrap()
+                )
+                .contains(TOKEN)
+            );
+        }
+    }
+    let plan = admin(
+        &m,
+        &state,
+        "inspect",
+        json!({"platform":"vercel","useSaved":true}),
+        200,
+    )
+    .await;
+    assert_eq!(plan["plan"], "pro");
+    let calls = m.take();
+    assert_eq!(calls.len(), 17);
+    for call in calls.iter().filter(|c| c.uri.path() != "/ping") {
+        assert_eq!(call.headers["authorization"], format!("Bearer {TOKEN}"));
+    }
+    let settings = load();
+    let routes = settings["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 5);
+    let mut keys = std::collections::HashSet::new();
+    for (r, region) in routes.iter().zip(regions) {
+        assert_eq!(r["kind"], "relay");
+        assert!(
+            r["name"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("Vercel relay {region} "))
+        );
+        assert_eq!(r["url"], format!("https://relay-{region}.vercel.app"));
+        assert!(keys.insert(r["token"].as_str().unwrap()));
+    }
+    admin(&m, &state, "token/forget", json!({"platform":42}), 400).await;
+    assert_eq!(load()["deployTokens"]["vercel"], TOKEN);
+    admin(&m, &state, "token/forget", json!({}), 200).await;
+    assert!(load().get("deployTokens").is_none());
+    assert!(public_settings(&load()).get("deployTokens").is_none());
+    let err = admin(
+        &m,
+        &state,
+        "deploy",
+        json!({"platform":"vercel","useSaved":true}),
+        400,
+    )
+    .await;
+    assert!(err.to_string().contains("No Vercel token is saved"));
+    assert!(m.take().is_empty());
+}
+#[tokio::test]
+async fn rejected_platform_token_is_redacted_and_never_remembered() {
+    let (dir, state, _, _) = crate::gateway::native_mcp_http::tests::fixture().await;
+    let m = Mock::verifying(vec![
+        (404, json!({})),
+        (
+            403,
+            json!({"error":{"message":format!("Not authorized {TOKEN}")}}),
+        ),
+    ])
+    .await;
+    let err = admin(
+        &m,
+        &state,
+        "deploy",
+        json!({"platform":"vercel","token":TOKEN,"remember":true,"region":"fra1"}),
+        400,
+    )
+    .await;
+    assert!(err.to_string().contains("check the token"));
+    assert!(
+        crate::storage::load_settings(dir.path())
+            .unwrap()
+            .get("deployTokens")
+            .is_none()
+    );
+}

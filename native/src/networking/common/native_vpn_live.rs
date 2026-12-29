@@ -347,6 +347,19 @@ pub async fn handle_relay_deploy(
             .trim()
             .to_owned()
     };
+    if use_saved && token.is_empty() {
+        let label = match platform.as_str() {
+            "vercel" => "Vercel",
+            "netlify" => "Netlify",
+            "cloudflare" => "Cloudflare",
+            "deno" => "Deno Deploy",
+            _ => "platform",
+        };
+        return (
+            axum::http::StatusCode::BAD_REQUEST,
+            json!({"ok":false,"error":format!("No {label} token is saved. Enter a token to deploy.")}),
+        );
+    }
     let account_id = val
         .get("accountId")
         .and_then(Value::as_str)
@@ -456,7 +469,7 @@ pub async fn handle_relay_deploy(
             }
             let remember = val.get("remember").and_then(Value::as_bool) == Some(true) && !use_saved;
             let acct_opt = r.account.clone();
-            let _ = crate::storage::update_settings(&state.backend.state_dir, |s| {
+            let saved = crate::storage::update_settings(&state.backend.state_dir, |s| {
                 if let Some(root) = s.as_object_mut() {
                     let routes = root.entry("routes").or_insert_with(|| json!([]));
                     if !routes.is_array() {
@@ -483,9 +496,15 @@ pub async fn handle_relay_deploy(
                             }
                         }
                     }
+                } else {
+                    return Err(());
                 }
                 Ok::<_, ()>(())
             });
+            if !matches!(saved, Ok(Ok(()))) {
+                return (axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    json!({"ok":false,"error":"The relay was deployed but could not be saved locally. Check the platform before retrying."}));
+            }
             (
                 axum::http::StatusCode::OK,
                 json!({
