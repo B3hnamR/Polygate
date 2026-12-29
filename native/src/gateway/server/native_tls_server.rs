@@ -262,29 +262,17 @@ pub async fn start_or_reload(
         .trim()
         .to_owned();
 
-    let (disk_cert, disk_key) =
-        super::native_acme::read_pem_pair(state_dir, store_id_for_mode(mode));
-    let cert_pem = disk_cert
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            https
-                .get("certPem")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        })
-        .ok_or_else(|| "No TLS certificate PEM available".to_owned())?;
-    let key_pem = disk_key
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            https
-                .get("keyPem")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        })
-        .ok_or_else(|| "No TLS private key PEM available".to_owned())?;
-
+    let id = store_id_for_mode(mode);
+    let (cert, key) = if super::native_acme::pair_present(state_dir, id) {
+        super::native_acme::read_pem_pair(state_dir, id)
+    } else {
+        (
+            https["certPem"].as_str().map(str::to_owned),
+            https["keyPem"].as_str().map(str::to_owned),
+        )
+    };
+    let cert_pem = cert.ok_or("No TLS certificate PEM available")?;
+    let key_pem = key.ok_or("No TLS private key PEM available")?;
     let tls_cfg = build_server_config(&cert_pem, &key_pem)?;
     let listener = prepare_socket(&bind_host, port, current_tls).await?;
     let local_addr = listener

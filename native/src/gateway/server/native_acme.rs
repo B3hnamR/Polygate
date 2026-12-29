@@ -196,10 +196,7 @@ pub fn build_csr_der(id: Identifier<'_>, pkcs8: &[u8]) -> Result<Vec<u8>, &'stat
             super::native_https::validate_acme_domain(name)?;
             let cn = der(
                 0x30,
-                &[
-                    &der_oid(&[2, 5, 4, 3]),
-                    &der(0x0c, &[name.as_bytes()]),
-                ],
+                &[&der_oid(&[2, 5, 4, 3]), &der(0x0c, &[name.as_bytes()])],
             );
             (
                 der(0x30, &[&der(0x31, &[&cn])]),
@@ -267,35 +264,37 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), &'static str> {
 /// Reads the authoritative PEM pair for `id`, preferring the rollback journal if an
 /// earlier write was interrupted between replacing the certificate and private key.
 pub fn read_pem_pair(state_dir: &Path, id: &str) -> (Option<String>, Option<String>) {
-    let jp = journal_path(state_dir, id);
-    if jp.is_file()
-        && let Ok(raw) = fs::read_to_string(&jp)
-        && let Ok(doc) = serde_json::from_str::<Value>(&raw)
-    {
+    if journal_path(state_dir, id).exists() {
+        let doc = fs::read(journal_path(state_dir, id))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .unwrap_or_default();
         return (
-            doc.get("cert").and_then(Value::as_str).map(str::to_owned),
-            doc.get("key").and_then(Value::as_str).map(str::to_owned),
+            doc["cert"].as_str().map(str::to_owned),
+            doc["key"].as_str().map(str::to_owned),
         );
     }
-    let fallback_id = match id {
-        "acme" => Some("domain"),
-        "manual" => Some("custom"),
-        _ => None,
-    };
-    let read_pair = |key: &str| {
-        (
-            fs::read_to_string(cert_path(state_dir, key)).ok(),
-            fs::read_to_string(key_path(state_dir, key)).ok(),
-        )
-    };
-    let (c, k) = read_pair(id);
-    if c.is_some() || k.is_some() {
-        return (c, k);
+    let cert = cert_path(state_dir, id);
+    let key = key_path(state_dir, id);
+    if !cert.exists() && !key.exists() {
+        match id {
+            "manual" => return read_pem_pair(state_dir, "custom"),
+            "acme" => return read_pem_pair(state_dir, "domain"),
+            _ => {}
+        }
     }
-    if let Some(fb) = fallback_id {
-        return read_pair(fb);
-    }
-    (None, None)
+    (fs::read_to_string(cert).ok(), fs::read_to_string(key).ok())
+}
+
+pub(super) fn pair_present(state_dir: &Path, id: &str) -> bool {
+    journal_path(state_dir, id).exists()
+        || cert_path(state_dir, id).exists()
+        || key_path(state_dir, id).exists()
+        || match id {
+            "manual" => pair_present(state_dir, "custom"),
+            "acme" => pair_present(state_dir, "domain"),
+            _ => false,
+        }
 }
 
 /// Validates and atomically writes a PEM pair using a rollback journal.
@@ -312,8 +311,7 @@ pub fn write_pem_pair(
     atomic_write(&jp, journal.to_string().as_bytes())?;
     atomic_write(&cert_path(state_dir, id), cert_pem.as_bytes())?;
     atomic_write(&key_path(state_dir, id), key_pem.as_bytes())?;
-    let _ = fs::remove_file(&jp);
-    Ok(())
+    fs::remove_file(&jp).map_err(|_| "journal_commit_failed")
 }
 
 fn challenges() -> &'static Mutex<HashMap<String, String>> {
@@ -503,8 +501,8 @@ pub async fn issue_certificate(
         .unwrap_or("")
         .to_owned();
     let mut order: Value = serde_json::from_str(&order_text).map_err(|e| e.to_string())?;
-    let thumb = jwk_thumbprint(&p256_jwk(acct_pkcs8).map_err(str::to_owned)?)
-        .map_err(str::to_owned)?;
+    let thumb =
+        jwk_thumbprint(&p256_jwk(acct_pkcs8).map_err(str::to_owned)?).map_err(str::to_owned)?;
 
     if let Some(authzs) = order["authorizations"].as_array().cloned() {
         for authz_val in authzs {
@@ -673,10 +671,7 @@ fn load_or_create_account_key(state_dir: &Path, directory_url: &str) -> Result<V
 }
 
 /// Runs ACME renewal directly from `settings.https` and persists the resulting PEM pair.
-pub async fn renew_from_settings(
-    client: &reqwest::Client,
-    state_dir: &Path,
-) -> (u16, Value) {
+pub async fn renew_from_settings(client: &reqwest::Client, state_dir: &Path) -> (u16, Value) {
     let settings = crate::storage::load_settings(state_dir).unwrap_or(json!({}));
     let https = settings.get("https").cloned().unwrap_or(json!({}));
     let mode = https
@@ -781,7 +776,8 @@ pub async fn renew_from_settings(
         .and_then(Value::as_u64)
         .filter(|&p| (1..=65535).contains(&p))
         .unwrap_or(80) as u16;
-    let is_loopback_dir = directory_url.contains("127.0.0.1") || directory_url.contains("localhost");
+    let is_loopback_dir =
+        directory_url.contains("127.0.0.1") || directory_url.contains("localhost");
     let _http01_guard = if super::native_tls_server::serves_challenges(http_port) {
         None
     } else {

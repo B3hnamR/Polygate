@@ -251,3 +251,35 @@ async fn serves_live_https_with_hsts_over_loopback() {
     assert!(!runtime_status().0);
     assert!(!super::native_tls_server::serves_challenges(redirect));
 }
+
+#[tokio::test]
+async fn legacy_pair_journal_wins_over_mixed_files_and_inline_values() {
+    use super::native_acme::{journal_path, read_pem_pair, tls_dir};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let (cert, key) = generate_self_signed_p256_pem();
+    let (other, _) = generate_self_signed_p256_pem();
+    std::fs::create_dir_all(tls_dir(root)).unwrap();
+    for (alias, store) in [("custom", "manual"), ("domain", "acme")] {
+        std::fs::write(tls_dir(root).join(format!("{alias}-fullchain.pem")), &other).unwrap();
+        std::fs::write(tls_dir(root).join(format!("{alias}-privkey.pem")), &key).unwrap();
+        let journal = journal_path(root, alias);
+        std::fs::write(&journal, json!({"cert":cert,"key":key}).to_string()).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                read_pem_pair(root, store),
+                (Some(cert.clone()), Some(key.clone()))
+            );
+        }
+        let settings = json!({"https":{"mode":store,"port":0,"bindHost":"127.0.0.1","certPem":cert,"keyPem":key}});
+        for invalid in [r#"{"cert":null,"key":null}"#, "{"] {
+            std::fs::write(&journal, invalid).unwrap();
+            assert_eq!(read_pem_pair(root, store), (None, None));
+            assert!(
+                start_or_reload(Router::new(), root, &settings)
+                    .await
+                    .is_err()
+            );
+        }
+    }
+}
