@@ -508,9 +508,16 @@ tested('ported','cancelled_ip_preflight_does_not_save_or_begin_issuance','https-
 tested('ported','stale_failed_issuance_preserves_new_configuration_and_stop_drops_request','https-lifecycle:132 https-lifecycle:152')
 tested('ported','issues_and_renews_certificate_against_loopback_mock_acme_ca','https-lifecycle:160')
 tested('ported','serves_live_https_with_hsts_over_loopback','https-lifecycle:109 https-rollback:36')
-tested('partial','serves_live_https_with_hsts_over_loopback','https-rollback:23 https-lifecycle:167 https-lifecycle:103 https-lifecycle:176')
+tested('ported','serves_live_https_with_hsts_over_loopback','https-rollback:23')
+tested('partial','serves_live_https_with_hsts_over_loopback','https-lifecycle:176')
+const tlsRecovery='registered_tls_requires_complete_readable_pair_and_survives_managed_rebind_failure'
+const tlsDisable='disable_serializes_changes_and_retains_live_tls_when_vault_is_unavailable'
+tested('ported',tlsRecovery,'https-rollback:44')
+tested('partial',tlsRecovery,'https-lifecycle:167 https-lifecycle:103')
+tested('ported',tlsDisable,'security-boundary-regressions:22 security-boundary-regressions:51')
+tested('partial',[tlsDisable,tlsRecovery],'security-boundary-regressions:36')
 tested('partial',['serves_live_https_with_hsts_over_loopback','stale_failed_issuance_preserves_new_configuration_and_stop_drops_request'],'https-lifecycle:92')
-tested('partial',['gateway_stop_and_restart_cancel_pending_startup_and_renewal_timers','serves_live_https_with_hsts_over_loopback'],'https-lifecycle:183')
+tested('ported',['gateway_stop_and_restart_cancel_pending_startup_and_renewal_timers',tlsRecovery,'serves_live_https_with_hsts_over_loopback'],'https-lifecycle:183')
 tested('ported','legacy_pair_journal_wins_over_mixed_files_and_inline_values','https-rollback:60')
 tested('ported','removed_freebuff_accounts_cannot_publish_late_catalogs','freebuff-catalog-cache:39')
 tested('ported','freebuff_inventory_efforts_availability_and_fallback_order','freebuff:112')
