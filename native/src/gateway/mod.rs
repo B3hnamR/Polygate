@@ -209,6 +209,9 @@ mod native_mcp_client;
 mod mcp_exit;
 #[path = "server/native_mcp_http.rs"]
 mod native_mcp_http;
+#[cfg(test)]
+#[path = "server/mcp_api_tests.rs"]
+mod mcp_api_tests;
 #[path = "inference/native_metrics.rs"]
 mod native_metrics;
 #[path = "inference/native_metrics_db.rs"]

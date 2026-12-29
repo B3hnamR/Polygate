@@ -210,6 +210,7 @@ pub async fn call_builtin_tool(
                 .count();
             json!({
                 "version": env!("CARGO_PKG_VERSION"),
+                "enabled": settings.get("enabled").and_then(Value::as_bool).unwrap_or(true),
                 "ready": settings.get("enabled").and_then(Value::as_bool).unwrap_or(true),
                 "usableModels": usable_models,
                 "usableRoutes": enabled_routes.saturating_sub(paused_routes),

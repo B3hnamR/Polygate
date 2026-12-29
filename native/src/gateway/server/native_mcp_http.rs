@@ -34,7 +34,7 @@ fn rpc_result(id: Value, result: Value, session_id: Option<&str>) -> Response {
 
 fn rpc_error(id: Value, code: i64, message: &str) -> Response {
     super::direct::json_response(
-        StatusCode::OK,
+        StatusCode::BAD_REQUEST,
         json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),
     )
 }
@@ -299,7 +299,7 @@ async fn dispatch_single_rpc(
                 });
                 return match res {
                     Ok(v) => ok(v, incoming_sid),
-                    Err(e) => err(-32000, &e),
+                    Err(e) => ok(json!({"isError":true,"content":[{"type":"text","text":e}]}), incoming_sid),
                 };
             }
             let target_exposed = if scope.is_empty() {

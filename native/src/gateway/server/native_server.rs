@@ -757,17 +757,20 @@ async fn dispatch_inner(state: StandaloneState, req: Request, target: super::das
         return super::native_admin_ext::route_preview_json(&state, &req_val);
     }
     if path == "/mcp" || path.starts_with("/mcp/") {
+        let key = match state.keys.authorize(&state.backend.state_dir, &headers, false) {
+            Ok(key) => key,
+            Err(refusal) => return super::native_inference::refusal_response(None, &refusal),
+        };
+        if crate::storage::load_settings(&state.backend.state_dir).is_none_or(|s| s["mcp"]["enabled"] == false) {
+            return super::direct::json_response(StatusCode::NOT_FOUND, json!({"error":"MCP disabled"}));
+        }
         if method == Method::DELETE {
             return super::native_mcp_http::handle_mcp_delete(&state, &headers).await;
         }
-        if method == Method::POST {
-            let key = match state
-                .keys
-                .authorize(&state.backend.state_dir, &headers, false)
-            {
-                Ok(key) => key,
-                Err(refusal) => return super::native_inference::refusal_response(None, &refusal),
-            };
+        if method != Method::POST {
+            return super::direct::json_response(StatusCode::METHOD_NOT_ALLOWED, json!({"error":"Use POST or DELETE"}));
+        }
+        {
             let scope = path
                 .strip_prefix("/mcp/")
                 .unwrap_or("")
