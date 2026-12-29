@@ -1,6 +1,10 @@
 //! Native Bun-free live catalog discovery orchestrator populating `ModelRegistry`.
 //! Supports OpenCode Free (BoringSSL), Kilo Gateway, Freebuff, and OpenAI-compatible `/models`.
 #![allow(dead_code)]
+#[path = "compatible_capabilities.rs"]
+mod compatible_capabilities;
+#[path = "compatible_page.rs"]
+pub(super) mod compatible_page;
 use super::compatible_exit::Exit;
 use super::kilo_service;
 use super::model_registry::{ModelRecord, ModelRegistry, ModelState};
@@ -173,6 +177,7 @@ async fn refresh_openai_compat(
     let mut entries: Vec<(String, String,Value)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut upstream_err: Option<String> = None;
+    let mut authoritative = false;
 
     if !base_url.trim().is_empty() {
         let url = format!("{}/models", base_url.trim_end_matches('/'));
@@ -183,32 +188,19 @@ async fn refresh_openai_compat(
                     req = req.bearer_auth(k);
                 }
                 match req.send().await {
-                    Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
-                        Ok(doc) => {
-                            if let Some(list) = doc
-                                .get("data")
-                                .or_else(|| doc.get("models"))
-                                .and_then(Value::as_array)
-                            {
-                                for entry in list {
-                                    if let Some(id) = entry.get("id").and_then(Value::as_str).or_else(||entry.as_str())
-                                        && !id.trim().is_empty()
-                                        && seen.insert(id.to_owned())
-                                    {
-                                        let name = entry
-                                            .get("name")
-                                            .and_then(Value::as_str)
-                                            .filter(|s| !s.is_empty())
-                                            .unwrap_or(id)
-                                            .to_owned();
-                                        entries.push((id.to_owned(), name,entry.clone()));
-                                    }
+                    Ok(resp) if resp.status().is_success() => match compatible_page::read(resp).await {
+                        Ok(page) => {
+                            authoritative = page.complete;
+                            for entry in page.rows {
+                                if let Some(id) = compatible_page::model_id(&entry)
+                                    && seen.insert(id.to_owned())
+                                {
+                                    let name = entry["name"].as_str().filter(|s| !s.is_empty()).unwrap_or(id);
+                                    entries.push((id.to_owned(), name.to_owned(), entry));
                                 }
-                            } else {
-                                upstream_err = Some("Missing model list".to_owned());
                             }
                         }
-                        Err(e) => upstream_err = Some(e.to_string()),
+                        Err(e) => upstream_err = Some(e),
                     },
                     Ok(resp) => upstream_err = Some(format!("Catalog HTTP {}", resp.status().as_u16())),
                     Err(e) => upstream_err = Some(e.to_string()),
@@ -218,7 +210,6 @@ async fn refresh_openai_compat(
         }
     }
 
-    let authoritative = !entries.is_empty();
     for mid in manual {
         if !mid.trim().is_empty() && seen.insert(mid.clone()) {
             entries.push((mid.clone(), mid.clone(),Value::Null));
@@ -240,16 +231,11 @@ async fn refresh_openai_compat(
             provider_id: provider_id.to_owned(),
             upstream_id: id,
             name,
-            tools:facts["tool_call"]!=false,
-            context:facts["context_length"].as_u64().unwrap_or_default(),
-            output:facts["maxOutput"].as_u64().unwrap_or_default(),
-            reasoning:facts["reasoning"]==true,
-            images:facts.get("input_modalities").or_else(||facts.pointer("/modalities/input")).or_else(||facts.pointer("/architecture/input_modalities")).and_then(Value::as_array).map(|a|a.iter().any(|v|v.as_str().is_some_and(|t|t=="image"||t.starts_with("image/")))),
             priority: 100,
-            ..ModelRecord::default()
+            ..compatible_capabilities::record(&facts)
         });
     }
-    pending.publish(|| models.publish_compatible(provider_id, records, !sel.is_empty(), authoritative, super::native_keys::now_ms()))
+    pending.publish(|| models.publish_compatible(provider_id, records, sel, authoritative, super::native_keys::now_ms()))
 }
 
 /// Discovers models for all enabled providers (or a single `provider_filter`) from `settings`.

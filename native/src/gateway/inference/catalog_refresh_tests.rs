@@ -208,7 +208,7 @@ fn refresh_keeps_learned_limits_and_ranking_without_freezing_advertised_limits()
         next.priority = 100;
         next.score = 20;
         models
-            .publish_compatible("sample", vec![next], false, true, 0)
+            .publish_compatible("sample", vec![next], &[], true, 0)
             .unwrap();
         let m = models.get("sample/old").unwrap();
         assert_eq!(
@@ -408,4 +408,137 @@ async fn provider_edit_during_earlier_fetch_skips_the_queued_request() {
     assert!(st.models.get("one/current").is_some());
     assert!(st.models.get("oa/stale").is_none());
     server.abort();
+}
+
+#[tokio::test]
+async fn incomplete_compatible_pages_cannot_retire_models_and_picker_bounds_are_independent() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let edge = "🌐".repeat(99) + "a";
+    let long = format!("{edge}b");
+    let ids = json!({"models":[long,edge,{"id":edge}]});
+    let app = Router::new()
+        .route(
+            "/partial/models",
+            get(|| async { Json(json!({"data":["visible"],"has_more":true})) }),
+        )
+        .route(
+            "/link/models",
+            get(|| async {
+                (
+                    [("link", "<https://fixture.invalid>; rel=\"next\"")],
+                    Json(json!({"data":["visible"]})),
+                )
+            }),
+        )
+        .route(
+            "/bad/models",
+            get(|| async {
+                Json(json!({"models":[null,{"id":" "},{"id":1},{"id":"valid","name":"Valid"}]}))
+            }),
+        )
+        .route(
+            "/invalid/models",
+            get(|| async { Json(json!({"data":{"error":true},"models":["ignored"]})) }),
+        )
+        .route(
+            "/empty/models",
+            get(|| async { Json(json!({"data":[],"models":["ignored"]})) }),
+        )
+        .route("/ids/models", get(move || async move { Json(ids) }));
+    let task = tokio::spawn(async move { axum::serve(listener, app).await });
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let read = async |path: &str| {
+        client
+            .get(format!("{base}/{path}/models"))
+            .send()
+            .await
+            .unwrap()
+    };
+    for (path, id) in [
+        ("bad", "valid"),
+        ("partial", "visible"),
+        ("link", "visible"),
+    ] {
+        assert_eq!(
+            compatible_page::picker(read(path).await).await.unwrap(),
+            [id]
+        );
+        for selected in [vec![], vec!["old".into(), id.to_owned(), "manual".into()]] {
+            let models = ModelRegistry::default();
+            models.upsert(ModelRecord {
+                id: "p/old".into(),
+                upstream_id: "old".into(),
+                provider_id: "p".into(),
+                state: ModelState::Available,
+                ..Default::default()
+            });
+            let n = sync_openai_compat_models_via_exit(
+                &client,
+                &Exit::Direct {},
+                &models,
+                "p",
+                &format!("{base}/{path}"),
+                None,
+                Some(&selected),
+                Some(&["manual".into()]),
+            )
+            .await
+            .unwrap();
+            assert_eq!(n, 2);
+            assert_eq!(models.get("p/old").unwrap().state, ModelState::Available);
+            assert!(models.get("p/manual").is_some());
+            let found = models.get(&format!("p/{id}")).unwrap();
+            if path == "bad" {
+                assert_eq!(found.name, "Valid");
+            }
+        }
+    }
+    assert!(
+        compatible_page::picker(read("invalid").await)
+            .await
+            .is_err()
+    );
+    let models = ModelRegistry::default();
+    let sync = async |path: &str, manual: &[String]| {
+        sync_openai_compat_models_via_exit(
+            &client,
+            &Exit::Direct {},
+            &models,
+            "p",
+            &format!("{base}/{path}"),
+            None,
+            None,
+            Some(manual),
+        )
+        .await
+    };
+    assert!(
+        sync("invalid", &[])
+            .await
+            .unwrap_err()
+            .contains("no model list")
+    );
+    assert_eq!(sync("invalid", &["manual".into()]).await.unwrap(), 1);
+    assert_eq!(sync("empty", &["manual".into()]).await.unwrap(), 1);
+    assert!(models.get("p/ignored").is_none());
+    let page = compatible_page::read(read("empty").await).await.unwrap();
+    assert!(page.complete && page.rows.is_empty());
+    assert_eq!(
+        compatible_page::picker(read("ids").await).await.unwrap(),
+        std::slice::from_ref(&edge)
+    );
+    assert_eq!(
+        compatible_page::read(read("ids").await)
+            .await
+            .unwrap()
+            .rows
+            .len(),
+        3
+    );
+    assert_eq!(sync("ids", &["manual".into()]).await.unwrap(), 3);
+    for id in [edge, long] {
+        assert!(models.get(&format!("p/{id}")).is_some());
+    }
+    task.abort();
 }
