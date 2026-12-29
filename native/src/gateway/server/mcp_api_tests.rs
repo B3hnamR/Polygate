@@ -61,6 +61,7 @@ async fn mcp_http_authentication_precedes_parsing_and_notification_sessions() {
     )
     .await;
     send(&s, "/mcp", KEY, String::new(), 405).await;
+    send(&s,"/mcp/%E0%A4%A",KEY,"{}".into(),400).await;
     let path = "/mcp/polygate";
     send(&s, path, "invalid", "[".into(), 401).await;
     assert_eq!(
@@ -159,4 +160,9 @@ async fn builtin_reports_and_hub_switches_follow_saved_configuration() {
     config["mcp"]["enabled"] = json!(false);
     crate::storage::save_settings(dir.path(), config).unwrap();
     send(&s, "/mcp", KEY, list.to_string(), 404).await;
+    assert!(
+        super::mcp_exit::saved(&s, "fs")
+            .unwrap_err()
+            .contains("hub on")
+    );
 }

@@ -7,7 +7,45 @@ mod naming;
 
 const MASK: &str = "••••••••";
 
+fn sensitive_parameter(name: &str) -> bool {
+    let key = name.to_ascii_lowercase();
+    [
+        "key",
+        "token",
+        "secret",
+        "password",
+        "auth",
+        "signature",
+        "sig",
+        "credential",
+    ]
+    .iter()
+    .any(|tag| {
+        key == *tag || key.ends_with(&format!("_{tag}")) || key.ends_with(&format!("-{tag}"))
+    }) || matches!(key.as_str(), "apikey" | "accesstoken" | "accesskey")
+}
+
+fn query_values(url: &url::Url) -> Vec<(String, String)> {
+    url.query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
+}
+
 pub(super) fn redact(view: &mut Value) {
+    if let Some(mut url) = view["url"].as_str().and_then(|v| url::Url::parse(v).ok()) {
+        let mut pairs = query_values(&url);
+        let mut changed = false;
+        for (k, v) in &mut pairs {
+            if sensitive_parameter(k) && !v.is_empty() {
+                *v = MASK.into();
+                changed = true;
+            }
+        }
+        if changed {
+            url.query_pairs_mut().clear().extend_pairs(pairs);
+            view["url"] = json!(url.as_str());
+        }
+    }
     for key in ["headers", "env"] {
         if let Some(fields) = view.get_mut(key).and_then(Value::as_object_mut) {
             for value in fields
@@ -103,7 +141,29 @@ fn merge(
             &mut entry.headers,
             saved.filter(|_| same).map(|s| &s.headers),
         )?;
-        entry.url = Some(url.into());
+        if dest.query_pairs().any(|(_, v)| v == MASK) {
+            let mut dest = dest;
+            let old = saved
+                .filter(|_| same)
+                .and_then(|s| s.url.as_deref())
+                .and_then(|v| url::Url::parse(v).ok())
+                .ok_or("Enter query credentials again")?;
+            let mut pairs = query_values(&dest);
+            let mut previous = query_values(&old);
+            for (k, v) in &mut pairs {
+                if v == MASK {
+                    let i = previous
+                        .iter()
+                        .position(|(name, _)| name == k)
+                        .ok_or("Enter query credentials again")?;
+                    *v = previous.remove(i).1;
+                }
+            }
+            dest.query_pairs_mut().clear().extend_pairs(pairs);
+            entry.url = Some(dest.into());
+        } else {
+            entry.url = Some(url.into());
+        }
     }
     Ok(entry)
 }
@@ -164,6 +224,36 @@ pub(super) fn import(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn masked_mcp_query_restores_only_same_origin_credentials() {
+        let old = merge(
+            json!({"url":"https://mcp.example/path?api_key=fixture-secret&mode=read"}),
+            None,
+            false,
+        )
+        .unwrap();
+        let mut view = json!(old);
+        redact(&mut view);
+        let masked = view["url"].as_str().unwrap();
+        assert!(!masked.contains("fixture-secret"));
+        assert!(masked.contains("mode=read"));
+        let edited = masked.replace("/path", "/edited");
+        let entry = merge(json!({"url":edited}), Some(&old), false).unwrap();
+        assert_eq!(
+            entry.url.unwrap(),
+            "https://mcp.example/edited?api_key=fixture-secret&mode=read"
+        );
+        assert!(
+            merge(
+                json!({"url":edited.replace("mcp.example","other.example")}),
+                Some(&old),
+                false
+            )
+            .unwrap_err()
+            .contains("again")
+        );
+        assert!(merge(json!({"url":"incomplete"}), None, false).is_err());
+    }
     #[test]
     fn edits_keep_remote_credentials_on_same_origin_only() {
         let old=merge(json!({"id":"demo","url":"https://example.test/mcp","routeId":"p","headers":{"Authorization":"saved"},"enabled":false}),None,false).unwrap();

@@ -775,8 +775,12 @@ async fn dispatch_inner(state: StandaloneState, req: Request, target: super::das
                 .strip_prefix("/mcp/")
                 .unwrap_or("")
                 .trim_end_matches('/');
+            let Some(scope) = super::native_socks_bridge::pct_decode(scope)
+                .filter(|s| !s.contains('/') && !s.chars().any(char::is_control)) else {
+                return super::direct::json_response(StatusCode::BAD_REQUEST, json!({"error":"Invalid MCP server path"}));
+            };
             return super::native_mcp_http::handle_mcp_scoped_post(
-                &state, &key, &headers, scope, body,
+                &state, &key, &headers, &scope, body,
             )
             .await;
         }

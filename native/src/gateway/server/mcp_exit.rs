@@ -88,6 +88,9 @@ pub(super) fn client(
 }
 
 pub(super) fn saved(state: &StandaloneState, id: &str) -> Result<Client, String> {
+    if crate::storage::load_settings(&state.backend.state_dir).is_none_or(|s|s["mcp"]["enabled"]==false){
+        return Err("Turn the MCP hub on before reconnecting".into());
+    }
     let entry = state.mcp.server_entry(id).ok_or("missing MCP server")?;
     client(state, entry.url.as_deref(), entry.route_id.as_deref())
 }
