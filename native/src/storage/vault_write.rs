@@ -104,3 +104,14 @@ pub(super) fn commit(
     }
     Ok(())
 }
+
+#[test]
+fn atomic_install_replaces_complete_file_without_temporary_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.json");
+    install(&path, br#"{"a":1}"#, true).unwrap();
+    install(&path, br#"{"a":2}"#, true).unwrap();
+    assert!(install(&path, b"unexpected", false).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), br#"{"a":2}"#);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}

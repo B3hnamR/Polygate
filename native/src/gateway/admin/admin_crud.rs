@@ -577,6 +577,26 @@ mod tests {
     }
 
     #[test]
+    fn provider_kind_is_immutable_and_only_local_relays_allow_http() {
+        let mut settings = json!({"providers":[{"id":"opencode","kind":"free"}],"routes":[]});
+        let input = json!({"kind":"openai","name":"Typed","baseUrl":"http://127.0.0.1:9/v1"});
+        let saved = upsert_provider(&mut settings, input.as_object().unwrap()).unwrap();
+        let before = settings.clone();
+        for change in [
+            json!({"id":saved["id"],"kind":"kilo"}),
+            json!({"id":"opencode","kind":"openai","baseUrl":"http://127.0.0.1:9/v1"}),
+        ] {
+            assert!(upsert_provider(&mut settings, change.as_object().unwrap()).is_err());
+        }
+        let mut relay = json!({"kind":"relay","url":"http://relay.example.com/","token":"synthetic"});
+        let error = upsert_route(&mut settings, relay.as_object().unwrap()).unwrap_err();
+        assert!(error.to_lowercase().contains("https"));
+        assert_eq!(settings, before);
+        relay["url"] = json!("http://127.0.0.1:9/");
+        upsert_route(&mut settings, relay.as_object().unwrap()).unwrap();
+    }
+
+    #[test]
     fn generates_and_stores_ids_and_normalizes_provider_routes() {
         let mut settings = json!({ "providers": [], "routes": [{"id":"r1","kind":"relay"}], "keys": [] });
         let p_in = json!({ "kind": "openai", "baseUrl":"https://example.invalid", "name": "My OpenAI", "routes": { "ids": ["r1"] } })
