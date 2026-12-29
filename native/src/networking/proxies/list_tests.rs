@@ -387,3 +387,31 @@ fn credential_delimiters_keep_the_validated_proxy_authority() {
         assert!(urls(&format!("http://user:secret@{host}:8080"), "http").is_empty());
     }
 }
+
+#[tokio::test]
+async fn proxy_list_refuses_a_private_redirect_before_a_second_fetch() {
+    use axum::{Router, response::Redirect};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = Router::new().fallback(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        async move { Redirect::temporary("/private") }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (rows, error) = fetch_list(
+        &reqwest::Client::new(),
+        &format!("http://{addr}/list"),
+        "all",
+    )
+    .await;
+    server.abort();
+    assert!(rows.is_empty());
+    assert!(error.unwrap().contains("public"));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
