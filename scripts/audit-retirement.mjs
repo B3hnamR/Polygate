@@ -434,6 +434,12 @@ tested('ported','atomic_install_replaces_complete_file_without_temporary_sibling
 tested('ported','provider_kind_is_immutable_and_only_local_relays_allow_http','bugfix-batch:103')
 tested('ported','live_log_cursor_drains_bursts_without_skipping_unread_rows','bugfix-batch:123')
 tested('ported','proxy_list_refuses_a_private_redirect_before_a_second_fetch','bugfix-batch:133')
+tested('ported','routing_counts_tool_history_and_text_but_excludes_image_data','capability-auto:30')
+tested('ported','capability_reasons_respect_unknown_limits','capability-auto:38')
+tested('ported','preview_agrees_with_inference_on_tools_and_explicit_models','capability-auto:46 capability-auto:51 capability-auto:69 capability-auto:77')
+tested('ported','automatic_capability_filters_relax_only_when_nothing_matches','capability-auto:56 capability-auto:64')
+tested('ported','disabled_provider_returns_model_not_found_before_dispatch','core:639')
+tested('ported','local_unavailability_does_not_penalize_a_model','core:628')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
@@ -468,7 +474,21 @@ const casesTable = cases.map(c=>{
 })
 
 // Native replacements cover the observable policies. Worker transport itself was retired.
+const called = [...checker.matchAll(/^(?:await )?(verify\w+)\(/gm)].map(m=>m[1])
+const required = new Set([...verifiedCounts.keys(),'verifyVaultWriter'])
+if (called.length!==required.size || called.some(name=>!required.delete(name)) || required.size)
+  throw Error('Retired vault checker and replay manifest differ')
+for(const policy of ['verifyOpencodeBridgePolicy','verifyOpencodeIdentityPolicy','verifyOpencodeServerPolicy']){
+  if(!bindings.has(policy)||!verifiedCounts.has(policy)) throw Error('Unverified OpenCode policy '+policy)
+}
 const nativeChecks = new Map([
+  ['check-vault-library',['adapter_contracts','vault_writer_preserves_index_across_key_and_revision_failures_then_recovers','snapshot_is_independent_and_never_overwritten','vault_parity']],
+  ['opencode-production.fixture',['adapter_contracts','parses_atom_versions_pins_major_and_classifies_gate_errors','harness_prompt_shape_is_locked_against_gate_regressions','refreshes_on_426_gate_error_and_replays_with_updated_ua']],
+  ['compatible-loopback.test',['pooled_streams_validate_paths_keep_private_headers_local_and_reject_replay','login_redirect_never_replays_a_deepai_key','compatible_redirect_drops_credentials_and_refuses_chat_replay','compatible_chat_preserves_wire_body_status_and_retry_headers']],
+  ['preview-reference.fixture',['preview_agrees_with_inference_on_tools_and_explicit_models','chain_deduplicates_and_preserves_named_order','routing_smoke_selects_retries_resolves_and_reconciles']],
+  ['catalog-replies.fixture',['incomplete_catalog_retains_previous_rows_and_invalid_inputs_cannot_publish','compatible_omissions_keep_recent_success_and_revive_absent_models','overlapping_discoveries_and_dashboard_edits_discard_stale_responses','catalog_parity']],
+  ['pool-selection.fixture',['paid_models_require_explicit_workbuddy_selection','workbuddy_sync_requires_explicit_paid_models_and_drops_stale_choices']],
+  ['check-mcp-program',['supervisor_pipe_environment_and_tree']],
   ['reference/access-smoke',['access_smoke_counts_only_accepted_model_calls']],
   ['reference/token-smoke',['token_smoke_reconciles_budget_rate_cancel_and_invalid_usage',
     'cancelled_stream_debits_partial_text_and_frees_the_unused_hold','a_token_budget_is_reserved_charged_and_saved']],
@@ -480,12 +500,6 @@ const nativeChecks = new Map([
   ['vault-reader.fixture',['offline_provider_snapshot']]
 ])
 const extraScripts = {
-  'catalog-replies.fixture':'catalog_parity / scripted worker responses retired',
-  'check-mcp-program':'supervisor_pipe_environment_and_tree / ignored until launch approved',
-  'compatible-loopback.test':'compatible_redirect_drops_credentials_and_refuses_chat_replay',
-  'opencode-production.fixture':'adapter_contracts / worker injection retired',
-  'pool-selection.fixture':'paid_models_require_explicit_workbuddy_selection / worker response validation retired',
-  'preview-reference.fixture':'provider_route_policy_controls_real_socks_destinations / preview only partially checked',
   'reference/mail-contract':'obsolete / worker-only TypeScript type compatibility',
   'verify-pool':'pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal'
 }
@@ -496,7 +510,7 @@ const scriptTable = scripts.map(s=>{
     for(const name of checks){
       if([...targets.values()].filter(t=>t.fn===name).length!==1) throw Error('Missing native check '+name)
     }
-    return [s.file,s.tests,s.assertions,'ported',checks.join(', ')]
+    return [s.file,s.tests,s.assertions,id==='check-mcp-program'?'compile-only':'ported',checks.join(', ')]
   }
   const ref = id.match(/^(\w+)-reference\.test$/)
   const link = extraScripts[id] || (ref ? (ref[1]==='metrics'?'offline_metrics_parity':ref[1]+'_parity') :
