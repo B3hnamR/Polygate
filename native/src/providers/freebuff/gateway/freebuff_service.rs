@@ -31,12 +31,18 @@ pub struct DeviceWorkerRuntime {
     pub last_error: String,
 }
 
+#[derive(Default)]
+struct CatalogCache {
+    generation: u64,
+    models: Vec<String>,
+    document: Option<Value>,
+}
+
 pub struct FreebuffService {
     pub pool: PoolCoordinator,
     pub base_url: String,
     client: reqwest::Client,
-    cached_models: RwLock<Vec<String>>,
-    cached_catalog: RwLock<Option<Value>>,
+    catalog: RwLock<CatalogCache>,
     ads: RwLock<AdsRuntime>,
     device_worker: RwLock<DeviceWorkerRuntime>,
 }
@@ -47,8 +53,7 @@ impl FreebuffService {
             pool: PoolCoordinator::new(config),
             base_url: normalize_codebuff_base(&base_url.into()),
             client: reqwest::Client::new(),
-            cached_models: RwLock::new(Vec::new()),
-            cached_catalog: RwLock::new(None),
+            catalog: RwLock::default(),
             ads: RwLock::new(AdsRuntime::default()),
             device_worker: RwLock::new(DeviceWorkerRuntime {
                 state: "stopped".to_owned(),
@@ -58,14 +63,14 @@ impl FreebuffService {
     }
 
     pub fn cached_models(&self) -> Vec<String> {
-        self.cached_models
+        self.catalog
             .read()
-            .map(|g| g.clone())
+            .map(|g| g.models.clone())
             .unwrap_or_default()
     }
 
     pub fn cached_catalog(&self) -> Option<Value> {
-        self.cached_catalog.read().ok().and_then(|g| g.clone())
+        self.catalog.read().ok().and_then(|g| g.document.clone())
     }
 
     pub fn record_ad_result(&self, confirmed: bool, error: Option<String>) {
@@ -105,7 +110,7 @@ impl FreebuffService {
         exit: &super::compatible_exit::Exit,
         access_token: &str,
     ) -> Result<Vec<String>, String> {
-        self.refresh_catalog_with_settings(exit, access_token, &json!({}))
+        self.refresh_catalog_with_settings(exit, access_token, &json!({}), |_| Ok(()))
             .await
     }
 
@@ -114,7 +119,16 @@ impl FreebuffService {
         exit: &super::compatible_exit::Exit,
         access_token: &str,
         settings: &Value,
+        publish: impl FnOnce(&[String]) -> Result<(), String>,
     ) -> Result<Vec<String>, String> {
+        let generation = {
+            let mut cache = self
+                .catalog
+                .write()
+                .map_err(|_| "Catalog cache unavailable")?;
+            cache.generation = cache.generation.wrapping_add(1);
+            cache.generation
+        };
         let base = settings
             .pointer("/freebuff/baseUrl")
             .and_then(Value::as_str)
@@ -142,12 +156,9 @@ impl FreebuffService {
         }
         let doc: Value = resp.json().await.map_err(|e| e.to_string())?;
         let now = now_epoch_ms();
-        let ids = if let Some(cat) = super::native_freebuff_catalog::parse_v1_catalog(&doc) {
-            let ids = super::native_freebuff_catalog::extract_catalog_model_ids(&cat, now);
-            if let Ok(mut g) = self.cached_catalog.write() {
-                *g = Some(cat);
-            }
-            ids
+        let document = super::native_freebuff_catalog::parse_v1_catalog(&doc);
+        let ids = if let Some(cat) = &document {
+            super::native_freebuff_catalog::extract_catalog_model_ids(cat, now)
         } else {
             doc.get("data")
                 .or_else(|| doc.get("models"))
@@ -157,11 +168,18 @@ impl FreebuffService {
                         .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
                         .collect()
                 })
-                .unwrap_or_default()
+                .ok_or("Malformed Freebuff catalog")?
         };
-        if let Ok(mut g) = self.cached_models.write() {
-            *g = ids.clone();
+        let mut cache = self
+            .catalog
+            .write()
+            .map_err(|_| "Catalog cache unavailable")?;
+        if cache.generation != generation {
+            return Err("Freebuff catalog refresh superseded".into());
         }
+        publish(&ids)?;
+        cache.document = document;
+        cache.models = ids.clone();
         Ok(ids)
     }
 

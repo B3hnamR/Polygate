@@ -46,10 +46,10 @@ pub(super) async fn ad_refresh(state: &StandaloneState, val: &Value, now: u64) -
     let id = val.get("id").and_then(Value::as_str).unwrap_or("");
     let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
     let Some((_, token)) = first_enabled_bearer(&settings, id) else {
-        state
-            .providers
-            .freebuff
-            .record_ad_result(false, Some("No matching Freebuff bearer account".to_owned()));
+        state.providers.freebuff.record_ad_result(
+            false,
+            Some("No matching Freebuff bearer account".to_owned()),
+        );
         return bad_req("No matching Freebuff bearer account found");
     };
     let base = super::native_freebuff_stream::normalize_codebuff_base(
@@ -58,7 +58,9 @@ pub(super) async fn ad_refresh(state: &StandaloneState, val: &Value, now: u64) -
             .and_then(Value::as_str)
             .unwrap_or("https://www.codebuff.com"),
     );
-    let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
+    let route_id = settings
+        .pointer("/freebuff/routeId")
+        .and_then(Value::as_str);
     let exit = match super::native_exit_resolver::resolve_manual_exit(
         &settings,
         route_id,
@@ -170,7 +172,9 @@ pub(super) async fn catalog_refresh(state: &StandaloneState, val: &Value, now: u
             json!({ "ok": true }),
         ));
     };
-    let route_id = settings.pointer("/freebuff/routeId").and_then(Value::as_str);
+    let route_id = settings
+        .pointer("/freebuff/routeId")
+        .and_then(Value::as_str);
     let exit = match super::native_exit_resolver::resolve_manual_exit(
         &settings,
         route_id,
@@ -183,12 +187,33 @@ pub(super) async fn catalog_refresh(state: &StandaloneState, val: &Value, now: u
     match state
         .providers
         .freebuff
-        .refresh_catalog_with_settings(&exit, &token, &settings)
-        .await
-    {
-        Ok(models) => {
-            for mid in &models {
-                state.models.upsert(super::model_registry::ModelRecord {
+        .refresh_catalog_with_settings(&exit, &token, &settings, |models| {
+            let current = crate::storage::load_settings(&state.backend.state_dir)
+                .ok_or("Settings unavailable")?;
+            if ["accounts", "routeId", "baseUrl", "enabled"]
+                .iter()
+                .any(|k| current["freebuff"][k] != settings["freebuff"][k])
+            {
+                return Err("Freebuff settings changed during refresh".into());
+            }
+            let provider = current["providers"]
+                .as_array()
+                .and_then(|p| p.iter().find(|p| p["id"] == "freebuff"));
+            let selected = provider.and_then(|p| p["selected"].as_array());
+            for mid in models {
+                if provider.is_some_and(|p| p["enabled"] == false)
+                    || selected.is_some_and(|ids| {
+                        !ids.is_empty()
+                            && !ids.iter().any(|id| {
+                                id == mid.as_str()
+                                    || id.as_str().and_then(|s| s.strip_prefix("freebuff/"))
+                                        == Some(mid.as_str())
+                            })
+                    })
+                {
+                    continue;
+                }
+                state.models.refresh(super::model_registry::ModelRecord {
                     id: format!("freebuff/{mid}"),
                     provider_id: "freebuff".to_owned(),
                     upstream_id: mid.clone(),
@@ -198,6 +223,11 @@ pub(super) async fn catalog_refresh(state: &StandaloneState, val: &Value, now: u
                     ..Default::default()
                 });
             }
+            Ok(())
+        })
+        .await
+    {
+        Ok(_) => {
             let snap = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
             ok_json(merge_snapshot(
                 freebuff_snapshot(state, &snap),
@@ -527,3 +557,7 @@ pub(super) async fn workspace_reconcile(state:&StandaloneState,clear:bool)->Resp
         Err((code,message))=>super::direct::json_response(StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY),json!({"error":message})),
     }
 }
+
+#[cfg(test)]
+#[path = "catalog_race_tests.rs"]
+mod catalog_race_tests;
