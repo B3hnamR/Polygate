@@ -442,7 +442,7 @@ async fn activate(
 
 /// Reloads the registered gateway router using current vault HTTPS settings.
 pub async fn reload_registered(state_dir: &Path) -> Result<Option<SocketAddr>, String> {
-    let settings = crate::storage::load_settings(state_dir).unwrap_or(serde_json::json!({}));
+    let settings = crate::storage::load_settings(state_dir).ok_or("Cannot load HTTPS settings")?;
     let mode = settings
         .pointer("/https/mode")
         .and_then(Value::as_str)
