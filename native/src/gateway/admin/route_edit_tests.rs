@@ -123,6 +123,15 @@ async fn dashboard_persists_custom_prefix_pins_and_clear_without_silent_fallback
         .unwrap()
         .push(json!({"id":"r","kind":"relay","enabled":true}));
     crate::storage::save_settings(dir.path(), s).unwrap();
+    crate::storage::update_settings(dir.path(), |s| {
+        s["routes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"worker","kind":"relay","enabled":true,"only":"kilo"}));
+        Ok::<(), &'static str>(())
+    })
+    .unwrap()
+    .unwrap();
     let router = native_server::router(state);
     let post = |patch: Value| {
         let mut body = json!({"name":"Listed","kind":"openai","baseUrl":"http://127.0.0.1:9/v1"});
@@ -177,4 +186,45 @@ async fn dashboard_persists_custom_prefix_pins_and_clear_without_silent_fallback
     assert!(saved[0].get("routes").is_none());
     assert_eq!(saved[0]["routeId"], "");
     assert_eq!(saved[1]["routeId"], "r");
+    for patch in [
+        json!({"idPrefix":"mybox","routeId":"direct"}),
+        json!({"name":"Test 1 (lab)","routeId":"r"}),
+        json!({"name":"Test 1 (lab)","routeId":"worker"}),
+    ] {
+        assert_eq!(post(patch).await.unwrap().status(), 200);
+    }
+    let stored = get();
+    assert_eq!(stored[2]["id"], "mybox");
+    assert_eq!(stored[3]["id"], "test-1-lab");
+    let suffix = stored[4]["id"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("test-1-lab-")
+        .unwrap();
+    assert_eq!(suffix.len(), 6);
+    assert!(suffix.bytes().all(|c| c.is_ascii_hexdigit()));
+    for bad in [
+        "My Box",
+        "a/b",
+        "-x",
+        "opencode",
+        "kilo",
+        "mybox",
+        &"x".repeat(31),
+    ] {
+        assert_eq!(
+            post(json!({"idPrefix":bad})).await.unwrap().status(),
+            400,
+            "{bad}"
+        );
+    }
+    for patch in [
+        json!({"routeId":"unknown"}),
+        json!({"kind":"opencode","routeId":"worker"}),
+        json!({"kind":"opencode","routes":{"ids":["worker"]}}),
+        json!({"id":"mybox","kind":"kilo"}),
+    ] {
+        assert_eq!(post(patch).await.unwrap().status(), 400);
+        assert_eq!(get(), stored);
+    }
 }

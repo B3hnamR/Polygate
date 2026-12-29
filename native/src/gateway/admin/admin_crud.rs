@@ -205,16 +205,24 @@ pub fn upsert_provider(
     {
         return Err("Choose a model check interval from the list.");
     }
+    let validate_pin = |id: &str| -> Result<(), &'static str> {
+        let route = settings["routes"].as_array().and_then(|a| a.iter().find(|r| r["id"] == id && r["ephemeral"] != true))
+            .ok_or("Unknown route. Choose a route on the Providers page.")?;
+        if !super::native_route_plan::carries(route,kind){
+            return Err("This route cannot carry that provider. Choose another route.");
+        }
+        Ok(())
+    };
+    if !input.contains_key("routes") && let Some(pin) = input.get("routeId") {
+        let pin=pin.as_str().ok_or("Invalid route ID.")?;
+        if !pin.is_empty(){validate_pin(pin)?;}
+    }
     // Do not turn malformed pins into an empty list (follow global).
     if let Some(routes) = input.get("routes").filter(|r| !r.is_null()) {
         let ids = routes["ids"].as_array().ok_or("Expected a route list.")?;
         for id in ids {
             let id = id.as_str().filter(|v| !v.is_empty()).ok_or("Invalid route ID.")?;
-            if !settings["routes"].as_array().is_some_and(|a| {
-                a.iter().any(|r| r["id"] == id && r["ephemeral"] != true)
-            }) {
-                return Err("Unknown route. Choose a route on the Providers page.");
-            }
+            validate_pin(id)?;
         }
     }
     let list = ensure_array(settings, "providers")?;
