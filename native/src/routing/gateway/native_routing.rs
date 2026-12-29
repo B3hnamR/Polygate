@@ -64,10 +64,23 @@ pub fn resolve_alias<'a>(requested: &'a str, settings: &Value, all: &'a [ModelRe
     {
         return requested;
     }
+    // Resolve against enabled providers before key filtering. A denied canonical
+    // model must never silently become another provider's alias.
+    let now = super::native_keys::now_ms() as f64;
+    let rank = |m: &&ModelRecord| (
+        m.cooldown_until > now,
+        m.priority,
+        std::cmp::Reverse(m.score.saturating_sub(m.penalty)),
+        m.latency == 0,
+        m.latency,
+    );
     if let Some(row) = all
         .iter()
         .filter(|m| m.upstream_id == requested)
-        .min_by_key(|m| m.priority)
+        .filter(|m| settings["providers"].as_array().is_none_or(|rows| {
+            rows.iter().any(|p| p["id"] == m.provider_id && p["enabled"] == true)
+        }))
+        .min_by_key(rank)
     {
         return &row.id;
     }
@@ -104,8 +117,9 @@ pub fn resolve_alias<'a>(requested: &'a str, settings: &Value, all: &'a [ModelRe
         .filter(|m| m.provider_id.eq_ignore_ascii_case(id));
     eligible
         .clone()
-        .find(|m| m.upstream_id.eq_ignore_ascii_case(key) || m.name.eq_ignore_ascii_case(key))
-        .or_else(|| eligible.into_iter().find(|m| m.upstream_id == alias))
+        .filter(|m| m.upstream_id.eq_ignore_ascii_case(key) || m.name.eq_ignore_ascii_case(key))
+        .min_by_key(rank)
+        .or_else(|| eligible.filter(|m| m.upstream_id == alias).min_by_key(rank))
         .map_or(requested, |m| m.id.as_str())
 }
 

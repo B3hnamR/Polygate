@@ -509,3 +509,43 @@ async fn auto_dispatch_skips_paused_provider_and_reports_final_resting_route() {
         }
     }
 }
+
+#[tokio::test]
+async fn aliases_skip_disabled_providers_and_rank_available_rows_before_applying_grants() {
+    let f = setup().await;
+    let mut disabled = f.models.get("oa/a").unwrap();
+    disabled.provider_id = "off".into();
+    disabled.id = "off/a".into();
+    disabled.priority = 0;
+    f.models.upsert(disabled);
+    crate::storage::update_settings(&f.state_dir, |s| {
+        s["providers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"off","kind":"openai","enabled":false}));
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        preview(&f, "text", false).await["steps"][0]["model"],
+        "oa/a"
+    );
+    ask(&f, "text", false, json!("hi"), "oa/a", "").await;
+    let denied = f
+        .send(
+            "/v1/chat/completions",
+            json!({"model":"off/a","messages":[{"role":"user","content":"hi"}]}),
+        )
+        .await;
+    assert_eq!(denied.0, 404);
+    let mut cooling = f.models.get("oa/a").unwrap();
+    cooling.cooldown_until = 4102444800000.0;
+    f.models.upsert(cooling);
+    assert_eq!(
+        preview(&f, "text", false).await["steps"][0]["model"],
+        "oa/b"
+    );
+    ask(&f, "text", false, json!("hi"), "oa/b", "").await;
+    assert_eq!(f.call_count(), 2);
+}
