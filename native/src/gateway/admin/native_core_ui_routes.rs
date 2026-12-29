@@ -2,6 +2,10 @@
 //! chains, keys, routes, model state, events export, browser, HTTPS, notifications,
 //! pool settings, VPN status/disconnect/settings, and MCP server actions).
 #![allow(dead_code)]
+#[path = "../chain_validation.rs"]
+mod chain_validation;
+#[path = "chain_editor.rs"]
+mod chain_editor;
 use super::dashboard_auth;
 use super::native_mcp_client;
 use super::native_server::StandaloneState;
@@ -340,92 +344,12 @@ pub async fn try_handle(
             }
             Some(resp)
         }
-        (&Method::POST, "/admin/chains/save") => {
-            let mut val = match read_json(body).await {
-                Ok(v) => v,
-                Err(r) => return Some(r),
-            };
-            let explicit_id = val
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let name = val
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_owned();
-            if name.is_empty() && explicit_id.is_none() {
-                return Some(bad_req("missing_name"));
-            }
-            let mut saved_chain = Value::Null;
-            let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
-                let root = settings
-                    .as_object_mut()
-                    .ok_or((StatusCode::BAD_REQUEST, "corrupt_settings"))?;
-                let chains = root.entry("chains").or_insert_with(|| json!([]));
-                let arr = chains
-                    .as_array_mut()
-                    .ok_or((StatusCode::BAD_REQUEST, "corrupt_settings"))?;
-                saved_chain = if let Some(id) = explicit_id {
-                    let pos = arr
-                        .iter()
-                        .position(|c| c.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                        .ok_or((StatusCode::NOT_FOUND, "Chain not found"))?;
-                    if let (Some(dst), Some(src)) = (arr[pos].as_object_mut(), val.as_object()) {
-                        for (k, v) in src {
-                            if k != "id" {
-                                dst.insert(k.clone(), v.clone());
-                            }
-                        }
-                        if !name.is_empty() {
-                            dst.insert("name".into(), json!(name));
-                        }
-                    }
-                    arr[pos].clone()
-                } else {
-                    if arr.len() >= 100 {
-                        return Err((StatusCode::BAD_REQUEST, "Up to 100 chains are supported."));
-                    }
-                    let id = uuid::Uuid::new_v4().simple().to_string();
-                    if let Some(obj) = val.as_object_mut() {
-                        obj.insert("id".into(), json!(id));
-                        obj.insert("name".into(), json!(name));
-                        obj.entry("enabled").or_insert(json!(true));
-                        obj.entry("models").or_insert(json!([]));
-                    }
-                    arr.push(val.clone());
-                    val
-                };
-                Ok(())
-            });
-            match res {
-                Ok(Ok(())) => Some(ok_json(json!({ "ok": true, "chain": saved_chain }))),
-                Ok(Err((st, msg))) => Some(super::direct::json_response(
-                    st,
-                    json!({ "error": msg }),
-                )),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(bad_req("no_settings")),
-                Err(_) => Some(super::direct::json_response(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "error": "save_failed" }),
-                )),
-            }
-        }
-        (&Method::POST, "/admin/chains/delete") => {
+        (&Method::POST, "/admin/chains/save" | "/admin/chains/delete") => {
             let val = match read_json(body).await {
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let id = val.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-            Some(update_ok(state, |settings| {
-                if let Some(arr) = settings.get_mut("chains").and_then(Value::as_array_mut) {
-                    arr.retain(|c| c.get("id").and_then(Value::as_str) != Some(id.as_str()));
-                }
-                Ok(())
-            }))
+            Some(chain_editor::write(state, val, path.ends_with("/delete")))
         }
         (&Method::POST, "/admin/model") => {
             let val = match read_json(body).await {
