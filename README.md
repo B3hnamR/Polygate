@@ -240,7 +240,10 @@ Open **Overview** (or **Keys**) to copy your Base URL and default `pg_` client k
 | `POST /v1/chat/completions` | `Authorization: Bearer pg_...` | Cursor, Continue, Open WebUI, OpenAI SDK |
 | `POST /v1/responses` | `Authorization: Bearer pg_...` | Codex, OpenAI Responses SDKs *(no `previous_response_id`)* |
 | `POST /v1/messages` | `x-api-key: pg_...` or `Bearer` | Claude Code, Anthropic SDKs |
+| `POST /v1/messages/count_tokens` | `x-api-key: pg_...` or `Bearer` | Claude Code / Anthropic clients *(estimated `input_tokens`)* |
 | `GET /v1/models` | `Authorization: Bearer pg_...` | Any client listing available model IDs |
+
+Using **Claude Code** (CLI, VS Code or settings files) or **Claude Desktop** (third-party gateway or MCP hub)? See the step-by-step guide in **[docs/CLAUDE-CLIENTS.md](docs/CLAUDE-CLIENTS.md)**.
 
 ```bash
 curl http://127.0.0.1:4317/v1/chat/completions \
@@ -254,8 +257,8 @@ curl http://127.0.0.1:4317/v1/chat/completions \
 
 - **Model IDs:**
   - `auto` / `auto:smart` / `auto:fast` — routes automatically across working models
-  - Custom fallback chains — up to 8 comma-separated models with automatic failover on rate limit or outage (`x-polygate-model`, `x-polygate-chain`, `x-polygate-skipped` response headers)
-  - Provider-prefixed — `zai/glm-5.4`, `deepai/deepseek-v4.1-flash`, `qwenwork/<model>`, `workbuddy/<model>`, `freebuff/<model>`, `kilo/kilo-auto/free`, `opencode/<name>`
+  - Named fallback chains — chains of up to 8 ordered steps configured on the **Chains** page; pass the chain's **name** as `model` (not a comma-separated list) for automatic failover (`x-polygate-model`, `x-polygate-chain`, `x-polygate-skipped` response headers)
+  - Provider-prefixed — `zai/glm-5.4`, `deepai/deepseek-v4.1-flash`, `qwenwork/<model>`, `workbuddy/global:<model>` or `workbuddy/cn:<model>`, `freebuff/<model>`, `kilo/kilo-auto/free`, `opencode/<name>`
 - **Python SDK snippet:**
 
   ```python
@@ -282,7 +285,7 @@ curl http://127.0.0.1:4317/v1/chat/completions \
 | **⚡ Z.ai (ZCode)** | Ported from [**AutoZCoder**](https://github.com/B3hnamR/AutoZcoder) — `GLM-5.4`, `GLM-5.3-Flash`, token_v2, mail &amp; claim pipeline | OAuth, `~/.zcode` import, `autozcoder-account` bundles, pooled rotation |
 | **🧠 DeepAI Code** | Ported from [**AutoDeepAI**](https://github.com/B3hnamR/AutoDeepAI) — 32 models, Theos meters, Clean Proxy Routing | PKCE sign-in, DeepAI Code App import, API keys, Machine IDs |
 | **☁️ QwenWork** | Native TypeScript pool, Chat &amp; Messages routing, batch Chromium signup &amp; isolated mail inbox | Browser PKCE login, Cloudflare Mail / Temp.tf / TempMail.lol, quota scheduling |
-| **💼 WorkBuddy** | Native regional model discovery, credit tracking, and routed chat | Browser region auth, encrypted vault, sticky / round-robin pool |
+| **💼 WorkBuddy** | Native regional model discovery, credit tracking, daily check-in claim, and routed chat ([guide](docs/WORKBUDDY.md)) | Browser region auth, encrypted vault, weighted / round-robin / sequential / LRU pool (zero-credit accounts still serve `x0.00` models) |
 | **🗂️ Freebuff** | Dynamic model catalog, Ed25519 device signing, hosted tools, Workspace Agent &amp; Device Worker v3 | Native browser CLI OAuth, Bearer PATs, Web Cookies, Freebucks &amp; streak tracking |
 | **🆓 OpenCode Free** | Free endpoint with automatic tool-list trim fallback (`x-polygate-tools-trimmed`) | Per-IP daily allowance + verified proxy failover |
 | **💸 Kilo Free** | Free endpoint (30m rate window, 2m single-model cooldown) + optional Kilo API key | Anonymous per-IP or optional API key |

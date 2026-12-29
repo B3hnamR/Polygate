@@ -113,7 +113,7 @@ export type Chain = { id: string; name: string; description?: string; enabled: b
 export type BuddyAccount={
   uid:string; name:string; site:'cn'|'intl'|'workbuddy'; token:string; refresh:string; expires:number;
   group:string; remark:string; paused:boolean; disabled:boolean; credits:number|null; total:number|null;
-  history:{time:string;before:number;after:number;delta:number}[]; models?:string[]; checked?:number;
+  history:{time:string;before:number;after:number;delta:number}[]; models?:string[]; checked?:number; lastUsed?:number; freeModels?:string[];
 };
 export type QwenExitSource = 'psiphon' | 'surfshark' | 'routes' | 'pool' | 'warp' | 'direct' | 'pin';
 export type QwenMailProvider = 'cloudflare' | 'temptf' | 'tempmail_lol';

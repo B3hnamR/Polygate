@@ -140,9 +140,25 @@ export async function workbuddyAccounts(p:Provider,b:any){
     }
     case 'schedule':return {strategy:store.strategy};
     case 'saveSchedule':
-      if(!['weighted','round_robin','sequential'].includes(b.strategy))throw invalid();
+      if(!['weighted','round_robin','sequential','lru'].includes(b.strategy))throw invalid();
       if(b.previous!==store.strategy)throw new GatewayError('Scheduling changed. Reopen scheduling.',409);
       store.strategy=b.strategy;persist();return {strategy:store.strategy};
+    case 'checkin':{
+      const route=routeForProvider(p,'',true).id,results=[];
+      for(const a of store.accounts.filter(x=>!x.disabled)){
+        try{
+          await authorize(a,route);
+          const st=await rpc(origins[a.site]+'/v2/billing/meter/checkin-activity-status',route,{},a.token);
+          if(st?.today_checked_in===true){
+            results.push({uid:a.uid,name:a.name,claimed:false,already:true,credit:0,streak:Number(st?.streak_days)||0});continue;
+          }
+          const got=await rpc(origins[a.site]+'/v2/billing/meter/daily-checkin',route,{},a.token);
+          await balance(a,route).catch(()=>{});
+          results.push({uid:a.uid,name:a.name,claimed:true,already:false,credit:Number(got?.credit)||0,streak:Number(got?.streak_days)||0});
+        }catch(e){results.push({uid:a.uid,name:a.name,claimed:false,already:false,error:(e as Error).message});}
+      }
+      return {results};
+    }
   }
   const a=store.accounts.find(x=>x.uid===b.uid);
   if(!a)throw invalid();

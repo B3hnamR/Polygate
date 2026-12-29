@@ -1,4 +1,5 @@
 export const buddyFixture={invalid:false,refreshes:0,sent:'',credits:45};
+export const checkinFixture={claimed:false,claims:0,statusChecks:0};
 export function buddyResponse(url:URL,init?:RequestInit){
   const cn=url.hostname.endsWith('.cn')||url.hostname==='copilot.tencent.com';
   const json=(data:any)=>Response.json({code:0,data});
@@ -14,6 +15,11 @@ export function buddyResponse(url:URL,init?:RequestInit){
     {id:'video',videoGeneration:true},{id:'image',imageGeneration:true},{id:'premium',paidVariantOf:'example'}]});
   if(url.pathname==='/billing/meter/get-user-resource-summary')return json({Packages:[{CycleRemainCapacity:buddyFixture.credits,CycleTotalCapacity:100}]});
   if(url.pathname==='/v2/billing/meter/get-user-resource')return json({Response:{Data:{Accounts:[{CapacityRemain:20,CapacitySize:80}]}}});
+  if(url.pathname==='/v2/billing/meter/checkin-activity-status'){checkinFixture.statusChecks++;return json({today_checked_in:checkinFixture.claimed,streak_days:3});}
+  if(url.pathname==='/v2/billing/meter/daily-checkin'){
+    if(checkinFixture.claimed)return Response.json({code:40001,msg:'Already checked in'});
+    checkinFixture.claimed=true;checkinFixture.claims++;buddyFixture.credits+=50;return json({credit:50,streak_days:4});
+  }
   if(url.pathname!=='/v2/chat/completions')return new Response('',{status:404});
   buddyFixture.sent=JSON.parse(String(init?.body)).model;
   const event={id:'chat',choices:[{index:0,delta:{content:'Direct answer'},finish_reason:'stop'}],usage:{prompt_tokens:2,completion_tokens:3}};
