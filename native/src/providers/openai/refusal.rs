@@ -64,6 +64,32 @@ pub unsafe extern "C" fn pg_compatible_refusal_v1(ptr: *const u8, len: u64) -> i
 mod tests {
     use super::*;
     #[test]
+    fn named_output_limit_wordings_match_the_legacy_extractor() {
+        for (msg, expected) in [
+            (
+                "max_tokens is too large: 32000. This model supports at most 16384 completion tokens, whereas you provided 32000.",
+                16384,
+            ),
+            (
+                "max_tokens: 32000 > 8192, which is the maximum allowed number of output tokens",
+                0,
+            ),
+            ("Invalid max_output_tokens: maximum value is 65536", 65536),
+            (
+                "The requested output must be less than or equal to 4096 tokens",
+                4096,
+            ),
+        ] {
+            let digits = RULES
+                .named
+                .captures(msg)
+                .map(|cap| cap[1].parse::<i32>().unwrap())
+                .unwrap_or_default();
+            assert_eq!(digits, expected);
+        }
+    }
+
+    #[test]
     fn distinguishes_oversized_from_unrelated_parameters() {
         assert_eq!(classify("max_output_tokens maximum is 4096"), 4096);
         assert_eq!(classify("Max tokens too high"), 0);

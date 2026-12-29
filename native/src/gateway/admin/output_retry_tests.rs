@@ -4,10 +4,12 @@ async fn setup(kind: &str, budget: u64) -> Fixture {
     let f = fixture().await;
     crate::storage::update_settings(&f.state_dir, |s| {
         let provider = &mut s["providers"][0];
-        assert!(provider["baseUrl"]
-            .as_str()
-            .unwrap()
-            .starts_with("http://127.0.0.1:"));
+        assert!(
+            provider["baseUrl"]
+                .as_str()
+                .unwrap()
+                .starts_with("http://127.0.0.1:")
+        );
         provider["kind"] = json!(kind);
         s["keys"][0]["budget"] = json!(budget);
         Ok::<_, ()>(())
@@ -100,4 +102,78 @@ async fn unrestricted_retry_is_bounded_and_unrelated_400_is_terminal() {
             assert_eq!(tokens, [9000, 8192, 9000, 8192]);
         }
     }
+}
+
+#[tokio::test]
+async fn named_and_unnamed_output_retries_learn_once_and_preserve_smaller_aliases() {
+    for (scenario, ceiling, mixed) in [
+        ("named", 16384, false),
+        ("unnamed", 8192, false),
+        ("mixed", 4096, true),
+    ] {
+        let f = setup("openai", 0).await;
+        let mut body = chat("oa/text", json!({"max_tokens":32000}));
+        body["messages"][0]["content"] = json!(format!("limit/{scenario}"));
+        let field = if mixed {
+            body["max_tokens"] = json!(1000);
+            body["max_completion_tokens"] = json!(32000);
+            "max_completion_tokens"
+        } else {
+            "max_tokens"
+        };
+        f.json(CHAT, body.clone()).await;
+        let model = f.state.models.get("oa/text").unwrap();
+        assert_eq!((model.output, model.learned_output), (ceiling, ceiling));
+        f.json(CHAT, body.clone()).await;
+        let sent = f.requests();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[0][field], 32000);
+        for request in &sent[1..] {
+            assert_eq!(request[field], ceiling);
+            if mixed {
+                assert_eq!(request["max_tokens"], 1000)
+            }
+        }
+        assert_eq!(body[field], 32000);
+    }
+    let f = setup("openai", 0).await;
+    let mut body = chat("oa/text", json!({}));
+    body["messages"][0]["content"] = json!("limit/unnamed");
+    f.json(CHAT, body.clone()).await;
+    assert!(f.last().get("max_tokens").is_none());
+    body["messages"][0]["content"] = json!("limit/role");
+    body["max_tokens"] = json!(32000);
+    let (status, error) = f.send(CHAT, body).await;
+    assert_eq!(status, 400);
+    assert!(error.contains("invalid role"), "{error}");
+    assert_eq!(f.call_count(), 2);
+}
+
+#[tokio::test]
+async fn known_ceiling_clamps_all_aliases_and_converted_responses() {
+    let f = setup("openai", 0).await;
+    f.state.models.learn_output("oa/text", "text", 8192);
+    let body = chat(
+        "oa/text",
+        json!({"max_tokens":1024,"max_completion_tokens":32000,"max_output_tokens":24000}),
+    );
+    f.json(CHAT, body.clone()).await;
+    let sent = f.last();
+    assert_eq!(sent["max_tokens"], 1024);
+    assert_eq!(sent["max_completion_tokens"], 8192);
+    assert_eq!(sent["max_output_tokens"], 8192);
+    assert_eq!(body["max_completion_tokens"], 32000);
+    assert_eq!(body["max_output_tokens"], 24000);
+    let input = json!({"model":"oa/text","input":"hello","max_output_tokens":32000});
+    let chat = crate::protocol::input::normalize("responses", input.clone())
+        .ok()
+        .unwrap();
+    f.json("/v1/responses", input).await;
+    assert_eq!(chat["max_completion_tokens"], 32000);
+    let sent = f.last();
+    assert_eq!(sent["max_completion_tokens"], 8192);
+    for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+        assert!(sent[key].as_u64().is_none_or(|v| v <= 8192));
+    }
+    assert_eq!(f.call_count(), 2);
 }

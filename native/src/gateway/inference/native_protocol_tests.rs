@@ -49,6 +49,20 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
     if body["model"]=="text" && let Some(scenario)=body["messages"][0]["content"].as_str().and_then(|v|v.strip_prefix("wire/")) {
         return tool_wire_tests::answer(scenario);
     }
+    if body["model"]=="text" {
+        let prompt=body["messages"][0]["content"].as_str().unwrap_or_default();
+        let limit=body["max_completion_tokens"].as_u64().or_else(||body["max_tokens"].as_u64()).unwrap_or_default();
+        let reason=match prompt {
+            "limit/unnamed" if limit>8192 => Some("max_tokens too large"),
+            "limit/named" if limit>16384 => Some("This model supports at most 16384 completion tokens"),
+            "limit/mixed" if limit>4096 => Some("max_completion_tokens maximum is 4096"),
+            "limit/role" => Some("messages: invalid role"),
+            _ => None,
+        };
+        if let Some(message)=reason {
+            return (StatusCode::BAD_REQUEST,axum::Json(json!({"error":{"message":message}}))).into_response();
+        }
+    }
     match body["model"].as_str().unwrap() {
         "blocked" => (StatusCode::FORBIDDEN, "refused").into_response(),
         "model-only" => (StatusCode::TOO_MANY_REQUESTS,axum::Json(json!({"error":{"scope":"model"}}))).into_response(),
