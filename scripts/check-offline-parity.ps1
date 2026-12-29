@@ -24,3 +24,6 @@ $interop = cargo @common --bin polygate-v2 emit_synthetic_backup_for_node_intero
 if ($LASTEXITCODE) {throw 'Failed to emit the synthetic backup'}
 $interop | node scripts/check-backup-interop.mjs
 if ($LASTEXITCODE) {throw 'Node backup interoperability failed'}
+
+node scripts/check-relay-templates.mjs
+if ($LASTEXITCODE) {throw 'Relay template checks failed'}
