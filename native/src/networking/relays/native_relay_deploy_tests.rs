@@ -99,7 +99,8 @@ async fn deploys_all_four_platforms_and_removes_over_loopback() {
             )
             .route(
                 &format!("/client/v4/accounts/{cf_acct}/workers/scripts/cf-relay"),
-                put(|| async { axum::Json(json!({ "success": true })) })
+                get(|| async { StatusCode::NOT_FOUND })
+                    .put(|| async { axum::Json(json!({ "success": true })) })
                     .delete(|| async { axum::Json(json!({ "success": true })) }),
             )
             .route(
@@ -301,3 +302,6 @@ async fn deploys_all_four_platforms_and_removes_over_loopback() {
     assert_eq!(plan["projects"], 1);
     assert_eq!(plan["limits"]["regionsPerProject"], 1);
 }
+
+#[path = "deployment_cases.rs"]
+mod deployment_cases;

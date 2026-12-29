@@ -505,7 +505,7 @@ pub(super) async fn deploy_cloudflare(
     if i.update.is_none() {
         let mut ch = BTreeMap::new();
         ch.insert("authorization".into(), format!("Bearer {}", i.token));
-        if let Ok((st, _, _)) = send_platform(
+        let (st, _, _) = send_platform(
             client,
             exit.clone(),
             &format!("{base}/workers/scripts/{}", pct_encode(&name)),
@@ -515,12 +515,17 @@ pub(super) async fn deploy_cloudflare(
             None,
             None,
         )
-        .await
-            && (200..300).contains(&st)
-        {
+        .await?;
+        if (200..300).contains(&st) {
             return Err((
                 409,
                 format!("A Cloudflare Worker named {name} already exists. Pick another name."),
+            ));
+        }
+        if st != 404 {
+            return Err((
+                502,
+                format!("Cloudflare could not confirm that the Worker name is available (HTTP {st})."),
             ));
         }
     }
