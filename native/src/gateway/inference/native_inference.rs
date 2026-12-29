@@ -888,6 +888,13 @@ mod tests {
     }
 
     #[test]
+    fn refusal_usage_accepts_zero_and_falls_back_per_counter() {
+        let raw = r#"{"usage":{"input_tokens":0,"completion_tokens":-1,"output_tokens":4}}"#;
+        assert_eq!(refused_usage(raw, 10), Usage { input: 0, output: 4 });
+        assert_eq!(refused_usage("invalid", 10), Usage { input: 10, output: 0 });
+    }
+
+    #[test]
     fn preserves_provider_wait_in_client_response() {
         let mut refusal = upstream_refusal(429, "limited".into());
         refusal.retry_after = super::super::native_retry::matching_wait(429, (429, 4343));

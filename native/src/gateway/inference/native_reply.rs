@@ -146,7 +146,11 @@ impl Observer {
                 add(&call["function"]["arguments"]);
             }
         }
-        let ended = self.complete();
+        // A provider can resume a choice after reporting provisional totals.
+        // Never bill later deltas against that earlier, smaller usage report.
+        let ended = self.complete() && chunk["choices"].as_array().is_none_or(|choices| {
+            choices.iter().all(|choice| choice["finish_reason"].is_string())
+        });
         if !ended {
             self.terminal = None;
         }

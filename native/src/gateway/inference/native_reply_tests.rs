@@ -274,3 +274,45 @@ async fn clean_eof_after_finish_without_done_retains_final_usage() {
     assert!(answer.is_ok());
     assert_eq!(usage, expected);
 }
+
+#[test]
+fn resumed_choice_invalidates_provisional_token_totals() {
+    for index in [0, 1] {
+        let mut observer = Observer::new(1, None).metered(10, Some(100));
+        let first = json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":2,"completion_tokens":1}});
+        let next = json!({"choices":[{"index":index,"delta":{"content":"more"}}]});
+        observer.push(format!("data: {first}\n\ndata: {next}\n\ndata: [DONE]\n\n").as_bytes());
+        assert_eq!(observer.usage(), Usage { input: 10, output: 1 });
+    }
+}
+
+#[test]
+fn settlement_consumes_callback_once_per_independent_attempt() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    for (model, route, estimate, chunk) in [
+        ("m", "r", 10, json!({"choices":[{"delta":{"reasoning":"1234",
+            "tool_calls":[{"function":{"arguments":"abcd"}}]}}],"usage":{"prompt_tokens":2,"completion_tokens":1}})),
+        ("second", "other", 20, json!({"choices":[{"delta":{},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":2,"completion_tokens":0}})),
+    ] {
+        let log = events.clone();
+        let mut observer = Observer::new(1, None).metered(estimate, Some(50))
+            .on_end(Box::new(move |_, usage| {
+                log.lock().unwrap().push((model, route, usage.input, usage.output));
+            }));
+        observer.push(format!("data: {chunk}\n\n").as_bytes());
+        observer.settle();
+        observer.settle();
+    }
+    assert_eq!(*events.lock().unwrap(), [("m","r",10,2),("second","other",2,0)]);
+}
+
+#[test]
+fn invalid_report_preserves_estimate_and_rounds_fractional_output() {
+    let mut observer = Observer::new(1, None).metered(10, Some(12));
+    let chunk = json!({"choices":[],"usage":{"prompt_tokens":1e100,"completion_tokens":2.1}});
+    observer.push(format!("data: {chunk}\n\n").as_bytes());
+    assert!(observer.exceeded);
+    assert_eq!(observer.usage(), Usage { input: 10, output: 3 });
+}
