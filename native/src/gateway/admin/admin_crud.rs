@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 #[path = "../../dashboard/provider_prefix.rs"]
 mod provider_prefix;
 
-const MASK: &str = "••••••••";
+pub(super) const MASK: &str = "••••••••";
 
 fn is_masked_or_empty(v: Option<&Value>) -> bool {
     match v.and_then(Value::as_str) {
@@ -24,7 +24,7 @@ fn ensure_array<'a>(
     entry.as_array_mut().ok_or("invalid_settings")
 }
 
-fn same_server(a: Option<&str>, b: Option<&str>) -> bool {
+pub(super) fn same_server(a: Option<&str>, b: Option<&str>) -> bool {
     let parse = |raw: Option<&str>| -> Option<(String, String, Option<u16>)> {
         let s = raw?.trim();
         if s.is_empty() {
@@ -84,7 +84,7 @@ fn normalize_provider_routes(obj: &mut Map<String, Value>) {
     }
 }
 
-fn address(raw: &Value, proxy: bool) -> Result<(), &'static str> {
+pub(super) fn address(raw: &Value, proxy: bool) -> Result<(), &'static str> {
     let url = raw
         .as_str()
         .and_then(|v| url::Url::parse(v.trim()).ok())
@@ -96,6 +96,14 @@ fn address(raw: &Value, proxy: bool) -> Result<(), &'static str> {
         return Err("Unsupported server address or protocol.");
     }
     Ok(())
+}
+
+fn normalize_openai_selection(provider: &mut Map<String, Value>) {
+    if provider.get("kind").and_then(Value::as_str) == Some("openai")
+        && provider.get("selected").and_then(Value::as_array).is_some_and(Vec::is_empty)
+    {
+        provider.remove("selected");
+    }
 }
 
 pub fn upsert_provider(
@@ -252,6 +260,7 @@ pub fn upsert_provider(
         if input.contains_key("routes") {
             normalize_provider_routes(&mut next);
         }
+        normalize_openai_selection(&mut next);
         let saved = Value::Object(next);
         list[pos] = saved.clone();
         return Ok(saved);
@@ -269,6 +278,7 @@ pub fn upsert_provider(
         created.insert("apiKey".into(), Value::String(String::new()));
     }
     normalize_provider_routes(&mut created);
+    normalize_openai_selection(&mut created);
     created.entry("enabled").or_insert(Value::Bool(true));
     let saved = Value::Object(created);
     list.push(saved.clone());

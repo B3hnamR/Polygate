@@ -221,6 +221,8 @@ mod native_metrics;
 mod native_metrics_db;
 #[path = "server/native_mode.rs"]
 mod native_mode;
+#[path = "admin/provider_picker.rs"]
+mod provider_picker;
 #[path = "admin/native_net_misc_routes.rs"]
 mod native_net_misc_routes;
 #[path = "admin/native_notifications.rs"]

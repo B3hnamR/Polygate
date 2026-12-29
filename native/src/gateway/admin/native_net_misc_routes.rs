@@ -604,65 +604,7 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
-            let base_url = val.get("baseUrl").and_then(Value::as_str).unwrap_or("");
-            let api_key = val.get("apiKey").and_then(Value::as_str);
-            if base_url.is_empty() {
-                return Some(bad_req("missing_url"));
-            }
-            let url = format!("{}/models", base_url.trim_end_matches('/'));
-            let settings =
-                crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-            let route_id = val.get("routeId").and_then(Value::as_str);
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
-            let (_, exit) = match super::native_exit_resolver::resolve_scoped_exit(
-                &settings,
-                route_id,
-                &state.proxies,
-                now,
-                super::native_exit_resolver::catalog_scope(&settings, val["providerId"].as_str().unwrap_or("")),
-            ) {
-                Ok(pair) => pair,
-                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e, "models": [] }))),
-            };
-            let mut req = match super::native_exit_resolver::request_for_exit(
-                &state.backend.client,
-                &exit,
-                reqwest::Method::GET,
-                &url,
-            ) {
-                Ok(r) => r,
-                Err(e) => return Some(ok_json(json!({ "ok": false, "error": e, "models": [] }))),
-            };
-            let prov_id = val.get("id").and_then(Value::as_str).unwrap_or("");
-            let real_key = if api_key == Some("••••••••") && !prov_id.is_empty() {
-                settings.get("providers").and_then(Value::as_array).and_then(|arr| {
-                    arr.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(prov_id))
-                        .and_then(|p| p.get("apiKey").and_then(Value::as_str))
-                })
-            } else {
-                api_key
-            };
-            if let Some(k) = real_key.filter(|s| !s.is_empty() && *s != "••••••••") {
-                req = req.bearer_auth(k);
-            }
-            match req.send().await {
-                Ok(resp) if resp.status().is_success() => {
-                    Some(match super::native_catalog_sync::compatible_page::picker(resp).await {
-                        Ok(models) => ok_json(json!({"ok":true,"models":models})),
-                        Err(error) => ok_json(json!({"ok":false,"models":[],"error":error})),
-                    })
-                }
-                Ok(resp) => Some(ok_json(json!({
-                    "ok": false,
-                    "error": format!("HTTP {}", resp.status().as_u16()),
-                    "models": [],
-                }))),
-                Err(e) => Some(ok_json(
-                    json!({ "ok": false, "error": e.to_string(), "models": [] }),
-                )),
-            }
+            Some(Box::pin(super::provider_picker::detect(state, val)).await)
         }
         (&Method::POST, "/admin/https/renew") => {
             let (code, body) = super::native_acme::renew_from_settings(
