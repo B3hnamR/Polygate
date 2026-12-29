@@ -71,3 +71,19 @@ async fn refresh_failure_preserves_last_good_scores_until_recovery() {
     );
     assert!(!ranks.dirty);
 }
+
+#[tokio::test]
+async fn local_unavailability_does_not_penalize_a_model() {
+    let mut db = fixture().await;
+    for (status, fault, frame) in [(503, 0, "P {}\n"), (500, 1, "P {\"penalty/model\":8}\n")] {
+        for _ in 0..6 {
+            sqlx::query("INSERT INTO requests VALUES ('penalty/model',100,?,?)")
+                .bind(status)
+                .bind(fault)
+                .execute(&mut db)
+                .await
+                .unwrap();
+        }
+        assert_eq!(Rankings::load(&mut db, 100).await.unwrap().frame(), frame);
+    }
+}

@@ -428,7 +428,10 @@ pub(super) async fn handle(
         );
     }
 
-    let estimate = needs.tokens;
+    // Admission and billing include protocol overhead. The selector only sizes content.
+    let estimate = super::catalog::estimate(&chat)["input_tokens"]
+        .as_u64()
+        .unwrap_or_default();
     let trim_enabled = settings["trimTools"].as_bool().unwrap_or(true);
     let chain_header = chain_members.as_ref().map(|_| asked_for.to_owned());
     let mut skipped_models: Vec<String> = super::native_routing::capability_skips(
