@@ -195,3 +195,55 @@ async fn silent_reader_is_released_before_timeout_frame_drains() {
         assert_eq!(probe.endings.lock().unwrap().len(), 1);
     }
 }
+
+#[tokio::test]
+async fn each_chunk_renews_silence_budget_across_all_three_formats() {
+    for format in FORMATS {
+        let start = tokio::time::Instant::now();
+        let parts = futures_util::stream::iter(0..9).then(|i| async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Ok::<_, std::io::Error>(frame(&format!("word{i}"), (i == 8).then_some("stop")))
+        });
+        let probe = Arc::new(Probe::default());
+        let settled = probe.clone();
+        let reply = relay(
+            Body::from_stream(parts),
+            Observer::new(1, None),
+            format,
+            "m",
+            Duration::from_millis(300),
+            Box::new(move |ending, _| settled.endings.lock().unwrap().push(ending)),
+        );
+        let bytes = axum::body::to_bytes(reply, 65536).await.unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(start.elapsed() > Duration::from_millis(800));
+        assert!(text.contains("word8") && !text.contains("timeout"), "{text}");
+        assert_eq!(*probe.endings.lock().unwrap(), [Ending::Complete]);
+    }
+}
+
+#[tokio::test]
+async fn paused_downstream_suspends_idle_until_next_read_then_times_out_once() {
+    for format in FORMATS {
+        let input = futures_util::stream::iter([Ok::<_, std::io::Error>(frame("first", None))])
+            .chain(futures_util::stream::pending());
+        let probe = Arc::new(Probe::default());
+        let settled = probe.clone();
+        let mut reply = relay(
+            Body::from_stream(input),
+            Observer::new(1, None),
+            format,
+            "m",
+            Duration::from_millis(40),
+            Box::new(move |ending, _| settled.endings.lock().unwrap().push(ending)),
+        ).into_data_stream();
+        through(&mut reply, "first").await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(probe.endings.lock().unwrap().is_empty());
+        let resumed = tokio::time::Instant::now();
+        through(&mut reply, "Upstream stopped responding").await;
+        assert!(resumed.elapsed() >= Duration::from_millis(35));
+        drop(reply);
+        assert_eq!(*probe.endings.lock().unwrap(), [Ending::Timeout]);
+    }
+}
