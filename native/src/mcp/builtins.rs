@@ -104,6 +104,15 @@ pub(super) fn project(query: Query) -> Value {
 mod tests {
     use super::*;
     #[test]
+    fn mcp_route_projection_preserves_the_requested_destination() {
+        let choice = project(Query::Route {
+            selected: "Test".into(),
+            rows: vec![("one".into(),"Other".into()),("two".into(),"test".into())],
+        });
+        assert_eq!(choice,json!(1));
+    }
+
+    #[test]
     fn ranking_respects_enablement_priority_and_stable_ties() {
         let row = |id: &str, priority: f64, score: f64| {
             (id.to_owned(), "available".to_owned(), priority, score)

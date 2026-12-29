@@ -68,6 +68,20 @@ mod tests {
         assert_eq!(action(snapshot()), "defer");
         assert_eq!(
             action(Snapshot {
+                state: State::Ready,
+                connected: true,
+                ..snapshot()
+            }),
+            "reuse"
+        );
+        let facts = serde_json::json!({"intent":"acquire","state":"error","same":true,"enabled":true,"opening":false,"connected":false,"cooling":true});
+        for key in ["headers", "command", "env", "url"] {
+            let mut input = facts.clone();
+            input[key] = serde_json::json!("private");
+            assert!(serde_json::from_value::<Snapshot>(input).is_err());
+        }
+        assert_eq!(
+            action(Snapshot {
                 same: false,
                 ..snapshot()
             }),
