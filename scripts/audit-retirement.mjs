@@ -567,6 +567,8 @@ tested('ported','workbuddy_selection_keeps_basic_models_and_requires_opt_in_for_
 tested('partial','qwen_selection_keeps_advertised_windows_and_ignores_duplicate_choices','discovery-selection:17')
 tested('ported','compatible_pages_distinguish_next_and_previous_links_without_following_them','compatible-page:18')
 tested('ported','dashboard_default_key_changes_only_on_explicit_selection','provider-models:72')
+tested('ported','unsaved_picker_checks_upstream_status_without_saving_or_echoing_keys','provider-models:30')
+tested('ported','saved_picker_keeps_keys_on_origin_and_refreshes_selected_and_extra_models','provider-models:40')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
