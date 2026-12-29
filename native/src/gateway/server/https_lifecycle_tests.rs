@@ -6,22 +6,26 @@ async fn gateway_stop_and_restart_cancel_pending_startup_and_renewal_timers() {
     let _guard = tls::TEST_RUNTIME.lock().await;
     assert_eq!(FIRST_CHECK.as_secs(), 30);
     assert_eq!(CHECK_INTERVAL.as_secs(), 21600);
-    for (mode, days, due) in [
-        ("off", 0, false),
-        ("custom", 1, false),
-        ("domain", 31, false),
-        ("acme", 30, true),
-        ("ip", 1, true),
-    ] {
+    let root = tempfile::tempdir().unwrap();
+    for mode in ["off", "manual", "custom", "domain", "acme", "ip"] {
         assert_eq!(
-            renewal_due(
-                &json!({"https":{"mode":mode,"expiresAt":100+days*DAY_MS}}),
-                100
-            ),
-            due
+            managed_renewal_due(root.path(), &json!({"mode":mode,"expiresAt":100*DAY_MS}), 0),
+            matches!(mode, "domain" | "ip" | "acme")
         );
     }
-    let root = tempfile::tempdir().unwrap();
+    for (days, boundary) in [(90, 60), (6, 4), (2, 1)] {
+        let cert = Some((0, days * DAY_MS));
+        assert!(!renewal_due(cert, boundary * DAY_MS));
+        assert!(renewal_due(cert, boundary * DAY_MS + 1));
+        assert!(renewal_due(cert, days * DAY_MS));
+    }
+    {
+        let _busy = ISSUANCE.lock().await;
+        let (status, body) =
+            native_acme::renew_from_settings(&reqwest::Client::new(), root.path()).await;
+        assert_eq!(status, 409);
+        assert!(body["error"].as_str().unwrap().contains("already running"));
+    }
     std::fs::write(root.path().join("vault.key"), [0x76; 32]).unwrap();
     let settings = json!({"providers":[],"https":{"mode":"off"}});
     crate::storage::save_settings(root.path(), settings.clone()).unwrap();

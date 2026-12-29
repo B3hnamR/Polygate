@@ -3,7 +3,7 @@
 //! - Pure-Rust X.509 DER/PEM validity parser (`notBefore` / `notAfter` -> `issuedAt`, `expiresAt`, `daysLeft`).
 //! - Public IPv4 RFC1918/loopback guard + public IP auto-detection.
 //! - Apply/Disable/Status handlers with job progress & rollback on failed ACME issuance.
-//! - Background auto-renewal helper (`daysLeft <= 30`).
+//! - Background auto-renewal helper (final third of certificate lifetime, at least one day).
 #![allow(dead_code)]
 use super::native_acme;
 use super::native_https::{self, HttpsConfig};
@@ -442,7 +442,15 @@ pub(super) fn status_at(state: &StandaloneState, prefix: &str) -> Response {
     )
 }
 
+pub(super) static ISSUANCE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub async fn handle_apply(state: &StandaloneState, val: Value) -> Response {
+    let Ok(_guard) = ISSUANCE.try_lock() else {
+        return super::direct::json_response(
+            StatusCode::CONFLICT,
+            json!({"ok":false,"error":"HTTPS change already running."}),
+        );
+    };
     super::native_tls_server::until_stopped(apply(
         state,
         val,
@@ -624,14 +632,32 @@ pub fn spawn_auto_renew_task(
     })
 }
 
-fn renewal_due(settings: &Value, now: u64) -> bool {
-    let tls = &settings["https"];
-    matches!(tls["mode"].as_str(), Some("domain" | "acme" | "ip"))
-        && tls["expiresAt"]
-            .as_u64()
-            .unwrap_or_default()
-            .saturating_sub(now)
-            <= 30 * DAY_MS
+fn renewal_due(validity: Option<(u64, u64)>, now: u64) -> bool {
+    let Some((issued, expires)) = validity else {
+        return true;
+    };
+    let threshold = DAY_MS.max(expires.saturating_sub(issued) / 3);
+    expires.saturating_sub(now) < threshold
+}
+
+fn managed_renewal_due(root: &std::path::Path, tls: &Value, now: u64) -> bool {
+    let id = match tls["mode"].as_str() {
+        Some("domain" | "acme") => "acme",
+        Some("ip") => "ip",
+        _ => return false,
+    };
+    let validity = if native_acme::pair_present(root, id) {
+        let (cert, key) = native_acme::read_pem_pair(root, id);
+        cert.as_deref()
+            .zip(key)
+            .and_then(|(pem, _)| parse_cert_validity(pem))
+    } else {
+        tls["certPem"]
+            .as_str()
+            .zip(tls["keyPem"].as_str())
+            .and_then(|(pem, _)| parse_cert_validity(pem))
+    };
+    renewal_due(validity, now)
 }
 
 async fn maintenance(client: reqwest::Client, state_dir: PathBuf) {
@@ -645,8 +671,9 @@ async fn maintenance(client: reqwest::Client, state_dir: PathBuf) {
     loop {
         timer.tick().await;
         let _ = super::native_tls_server::until_stopped(async {
-            if let Some(s) = crate::storage::load_settings(&state_dir)
-                && renewal_due(&s, now_ms())
+            if let Ok(_guard) = ISSUANCE.try_lock()
+                && let Some(s) = crate::storage::load_settings(&state_dir)
+                && managed_renewal_due(&state_dir, &s["https"], now_ms())
             {
                 let current = &s["https"];
                 let _ = native_acme::renew_candidate(

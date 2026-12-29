@@ -498,7 +498,7 @@ async fn request_pair(
 ) -> Result<(String, String), String> {
     let dir: Value = client
         .get(directory_url)
-        .timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(30))
         .send()
         .await
         .map_err(|e| e.to_string())?
@@ -731,6 +731,12 @@ fn load_or_create_account_key(state_dir: &Path, directory_url: &str) -> Result<V
 
 /// Runs ACME renewal directly from `settings.https` and persists the resulting PEM pair.
 pub async fn renew_from_settings(client: &reqwest::Client, state_dir: &Path) -> (u16, Value) {
+    let Ok(_guard) = super::native_https_ops::ISSUANCE.try_lock() else {
+        return (
+            409,
+            json!({"ok":false,"error":"HTTPS change already running."}),
+        );
+    };
     super::native_tls_server::until_stopped(renew_current(client, state_dir))
         .await
         .unwrap_or_else(|| (409, json!({"ok":false,"error":"HTTPS renewal cancelled."})))
@@ -791,7 +797,7 @@ pub(super) async fn renew_candidate(
         .unwrap_or_else(|| default_directory_url(staging))
         .to_owned();
 
-    let (_store_id, parsed_ip) = match mode.as_str() {
+    let parsed_ip = match mode.as_str() {
         "off" => {
             return (
                 400,
@@ -805,7 +811,7 @@ pub(super) async fn renew_candidate(
             );
         }
         "ip" => match ip_str.parse::<Ipv4Addr>() {
-            Ok(ip) => ("ip", Some(ip)),
+            Ok(ip) => Some(ip),
             Err(_) => {
                 return (
                     400,
@@ -820,7 +826,7 @@ pub(super) async fn renew_candidate(
                     json!({ "ok": false, "mode": mode, "domain": domain, "error": e }),
                 );
             }
-            ("acme", None)
+            None
         }
         other => {
             return (
