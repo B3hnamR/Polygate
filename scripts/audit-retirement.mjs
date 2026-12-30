@@ -528,7 +528,6 @@ tested('partial','translate_call_splits_bulk_read_and_replace','freebuff-wire:17
 tested('partial',['live_catalog_filters_future_rows_and_prefers_exact_over_alias','clearing_models_preserves_the_stale_limit_until_account_removal'],'freebuff:788')
 tested('partial','cookie_probe_marks_country_block_and_preserves_economy','freebuff-native-probe:106')
 tested('partial',['bearer_probe_classifies_blocked_status_and_validates_extras','bearer_probe_ignores_malformed_streak_and_cloud_turns'],'freebuff-native-probe:151')
-tested('partial','web_frames_keep_thread_ids_tool_indices_reasoning_and_failure_state','freebuff-native-stream:9')
 tested('ported','direct_and_proxied_streams_release_the_socket_when_cancelled','compatible-transport:19 compatible-transport:113')
 tested('ported','catalog_refusal_and_transport_failure_are_distinct_and_never_replay','compatible-transport:43 compatible-transport:81 compatible-transport:104')
 tested('ported',['catalog_refusal_and_transport_failure_are_distinct_and_never_replay','direct_and_proxied_streams_release_the_socket_when_cancelled'],'compatible-transport:62')
@@ -625,6 +624,12 @@ tested('partial','inspection_never_creates_a_profile_or_migrates_activity_or_mov
 tested('ported','auto_retires_gone_model_and_answers_with_the_next_candidate','bugfix-batch:44')
 tested('ported','collected_chat_allows_sustained_output_and_returns_504_on_silence','bugfix-batch:35')
 tested('ported','rejected_source_edits_keep_vault_bytes_and_builtin_selection_unchanged','proxy-sources-atomic:12')
+tested('ported','import_candidates_reject_scheme_and_endpoint_drift_before_scheduling','proxy-safety:117 proxy-safety:134')
+tested('ported','web_events_retain_thread_and_slots_until_terminal_error','freebuff-native-stream:9')
+const workerFixture = 'scripts/check-mail-worker.mjs'
+if (!readFileSync(workerFixture,'utf8').trim()) throw Error('Missing worker fixture')
+for (const line of [39,48,75,89]) decisions.set('mail-worker:'+line,['ported',workerFixture+' (local MIME and KV fixtures)'])
+decisions.set('mail-worker:124',['partial',workerFixture+' (CSS and code selection only, native polling outstanding)'])
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
