@@ -42,6 +42,7 @@ pub fn api_url() -> String {
 
 #[derive(Default, Clone)]
 struct EngineJob {
+    cancel: Arc<AtomicBool>,
     running: bool,
     kind: String,
     phase: String,
@@ -89,9 +90,11 @@ pub(super) fn scan_state() -> &'static Mutex<ScanState> {
     ST.get_or_init(|| Mutex::new(ScanState::default()))
 }
 
-fn list_cancel() -> &'static Arc<AtomicBool> {
-    static FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
-    FLAG.get_or_init(|| Arc::new(AtomicBool::new(false)))
+// A stopped worker must never publish to a replacement job.
+fn active_list(cancel: &Arc<AtomicBool>) -> Option<std::sync::MutexGuard<'static, ScanState>> {
+    let state = scan_state().lock().ok()?;
+    (state.list.running && Arc::ptr_eq(&state.list.cancel, cancel) &&
+        !cancel.load(Ordering::SeqCst)).then_some(state)
 }
 
 pub(super) fn job_cancel() -> &'static Arc<AtomicBool> {
@@ -161,16 +164,10 @@ pub fn api_snapshot(gate_ms: u64) -> Value {
 }
 
 pub fn stop_scan() -> Value {
-    list_cancel().store(true, Ordering::SeqCst);
     job_cancel().store(true, Ordering::SeqCst);
     let now = now_ms();
     if let Ok(mut s) = scan_state().lock() {
-        if s.list.running {
-            s.list.running = false;
-            s.list.phase = "stopped".to_owned();
-            s.list.message = "Stopped.".to_owned();
-            s.list.finished_at = now;
-        }
+        s.list.stop(now);
         if s.job.running {
             s.job.running = false;
             s.job.phase = "stopped".to_owned();
@@ -340,6 +337,16 @@ pub(super) async fn check_alive_one(
 }
 
 impl EngineJob {
+    fn stop(&mut self, now: u64) {
+        if self.running {
+            self.cancel.store(true, Ordering::SeqCst);
+            self.running = false;
+            self.phase = "stopped".into();
+            self.message = "Stopped.".into();
+            self.finished_at = now;
+        }
+    }
+
     fn finish_alive(&mut self, total: usize, fast_count: usize, gate_ms: u64, stopped: bool) {
         let warn = self.warning.clone();
         self.running = false;
@@ -391,22 +398,22 @@ async fn run_alive_phase(
     state: StandaloneState,
     list: Vec<ProxyCandidate>,
     gate_ms: u64,
-    timeout_sec: u64,
+    probe: (u64, String),
     provider_after: String,
     select_after: bool,
+    cancel: Arc<AtomicBool>,
 ) {
-    let cancel = list_cancel();
     let mut list = list;
     list.retain(valid_candidate);
     let total = list.len();
     if total == 0 {
-        if let Ok(mut s) = scan_state().lock() {
+        if let Some(mut s) = active_list(&cancel) {
             s.list.finish_alive(0, 0, gate_ms, cancel.load(Ordering::SeqCst));
         }
         return;
     }
 
-    if let Ok(mut s) = scan_state().lock() {
+    if let Some(mut s) = active_list(&cancel) {
         s.list.phase = "check".to_owned();
         s.list.done = 0;
         s.list.total = total;
@@ -414,7 +421,7 @@ async fn run_alive_phase(
         s.list.message = format!("Checking {total} proxies for HTTPS connectivity…");
     }
 
-    let target = alive_url();
+    let (timeout_sec, target) = probe;
     let timeout = Duration::from_secs(timeout_sec);
     let sem = Arc::new(Semaphore::new(80));
     let verified = Arc::new(tokio::sync::Mutex::new(Vec::<(String, u64, Option<String>, u64)>::new()));
@@ -445,7 +452,7 @@ async fn run_alive_phase(
             } else {
                 false
             };
-            if let Ok(mut s) = scan_state().lock() {
+            if let Some(mut s) = active_list(&cancel_c) {
                 s.list.done += 1;
                 if passed_fast {
                     s.list.passed += 1;
@@ -459,17 +466,16 @@ async fn run_alive_phase(
 
     let fast = std::mem::take(&mut *verified.lock().await);
     let fast_count = fast.len();
+    let Some(mut current) = active_list(&cancel) else { return };
     if !fast.is_empty() {
         state.proxies.upsert_verified(fast);
         let _ = state
             .proxies
             .save_to_file(&state.backend.state_dir.join("proxy-pool.json"));
     }
-    let stopped = cancel.load(Ordering::SeqCst);
-    if let Ok(mut s) = scan_state().lock() {
-        s.list.finish_alive(total, fast_count, gate_ms, stopped);
-    }
-    if !stopped && provider_after == "opencode" && fast_count > 0 {
+    current.list.finish_alive(total, fast_count, gate_ms, false);
+    drop(current);
+    if !cancel.load(Ordering::SeqCst) && provider_after == "opencode" && fast_count > 0 {
         let _ = start_opencode_test(&state, true, true, Some(select_after), None);
     }
 }
@@ -478,7 +484,11 @@ async fn run_alive_phase(
 /// connectivity, and saves ONLY alive proxies that pass the latency gate.
 pub fn start_alive_scan(state: &StandaloneState, provider_after: &str, select_after: bool) -> Value {
     let now = now_ms();
-    if scan_state().lock().ok().is_some_and(|s| s.list.running) {
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let (gate_ms, timeout_sec, _, _, _) = read_pool_tuning(&settings);
+    let mut slot = scan_state().lock().unwrap_or_else(|e| e.into_inner());
+    if slot.list.running {
+        drop(slot);
         return json!({
             "ok": true,
             "running": true,
@@ -486,14 +496,12 @@ pub fn start_alive_scan(state: &StandaloneState, provider_after: &str, select_af
             "total": state.proxies.total_count(),
         });
     }
-    list_cancel().store(false, Ordering::SeqCst);
-    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-    let (gate_ms, timeout_sec, _, _, _) = read_pool_tuning(&settings);
+
     let sources = collect_source_items(&settings);
     if sources.is_empty() {
         let msg = "No lists to download: add a list link or switch the public lists back on.";
-        if let Ok(mut s) = scan_state().lock() {
-            s.list = EngineJob {
+        {
+            slot.list = EngineJob {
                 running: false,
                 kind: "scan".to_owned(),
                 phase: "error".to_owned(),
@@ -503,6 +511,7 @@ pub fn start_alive_scan(state: &StandaloneState, provider_after: &str, select_af
                 ..Default::default()
             };
         }
+        drop(slot);
         return json!({
             "ok": false,
             "running": false,
@@ -511,30 +520,30 @@ pub fn start_alive_scan(state: &StandaloneState, provider_after: &str, select_af
         });
     }
 
-    if let Ok(mut s) = scan_state().lock() {
-        s.list = EngineJob {
-            running: true,
-            kind: "scan".to_owned(),
-            phase: "download".to_owned(),
-            total: sources.len(),
-            message: "Downloading public proxy lists…".to_owned(),
-            started_at: now,
-            ..Default::default()
-        };
-    }
+    slot.list = EngineJob {
+        running: true,
+        kind: "scan".to_owned(),
+        phase: "download".to_owned(),
+        total: sources.len(),
+        message: "Downloading public proxy lists…".to_owned(),
+        started_at: now,
+        ..Default::default()
+    };
+    let cancel = slot.list.cancel.clone();
+    drop(slot);
 
     let st = state.clone();
     let prov = provider_after.to_owned();
     tokio::spawn(async move {
-        let cancel = list_cancel().clone();
+        let progress = cancel.clone();
         let src_len = sources.len();
         let (list, outcomes, warn) = native_proxy_parser::download_sources(
             &st.backend.client,
             sources,
             MAX_CANDIDATES,
-            cancel,
+            cancel.clone(),
             move |done, total, unique| {
-                if let Ok(mut s) = scan_state().lock() {
+                if let Some(mut s) = active_list(&progress) {
                     s.list.done = done;
                     s.list.total = total;
                     s.list.message = format!(
@@ -544,13 +553,14 @@ pub fn start_alive_scan(state: &StandaloneState, provider_after: &str, select_af
             },
         )
         .await;
+        if cancel.load(Ordering::SeqCst) { return; }
         update_source_stats(&st.backend.state_dir, &outcomes);
         if let Some(w) = warn
-            && let Ok(mut s) = scan_state().lock()
+            && let Some(mut s) = active_list(&cancel)
         {
             s.list.warning = w;
         }
-        run_alive_phase(st, list, gate_ms, timeout_sec, prov, select_after).await;
+        run_alive_phase(st, list, gate_ms, (timeout_sec, alive_url()), prov, select_after, cancel).await;
     });
     json!({
         "ok": true,
@@ -569,7 +579,11 @@ pub fn start_import_scan(
     select_after: bool,
 ) -> Value {
     let now = now_ms();
-    if scan_state().lock().ok().is_some_and(|s| s.list.running) {
+    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
+    let (gate_ms, timeout_sec, _, _, _) = read_pool_tuning(&settings);
+    let mut slot = scan_state().lock().unwrap_or_else(|e| e.into_inner());
+    if slot.list.running {
+        drop(slot);
         return json!({
             "ok": true,
             "running": true,
@@ -577,19 +591,17 @@ pub fn start_import_scan(
             "total": state.proxies.total_count(),
         });
     }
-    list_cancel().store(false, Ordering::SeqCst);
-    let settings = crate::storage::load_settings(&state.backend.state_dir).unwrap_or(json!({}));
-    let (gate_ms, timeout_sec, _, _, _) = read_pool_tuning(&settings);
-    if let Ok(mut s) = scan_state().lock() {
-        s.list = EngineJob {
-            running: true,
-            kind: "import".to_owned(),
-            phase: "check".to_owned(),
-            message: "Reading the list…".to_owned(),
-            started_at: now,
-            ..Default::default()
-        };
-    }
+
+    slot.list = EngineJob {
+        running: true,
+        kind: "import".to_owned(),
+        phase: "check".to_owned(),
+        message: "Reading the list…".to_owned(),
+        started_at: now,
+        ..Default::default()
+    };
+    let cancel = slot.list.cancel.clone();
+    drop(slot);
 
     let st = state.clone();
     tokio::spawn(async move {
@@ -598,14 +610,14 @@ pub fn start_import_scan(
         let mut seen: HashSet<String> = all.iter().map(|c| c.url.clone()).collect();
         let mut warning = warn;
         if !links.is_empty() {
-            if let Ok(mut s) = scan_state().lock() {
+            if let Some(mut s) = active_list(&cancel) {
                 s.list.phase = "download".to_owned();
                 s.list.total = links.len();
                 s.list.done = 0;
                 s.list.message = format!("Downloading {} list(s)…", links.len());
             }
             for (i, link) in links.iter().enumerate() {
-                if list_cancel().load(Ordering::SeqCst) {
+                if cancel.load(Ordering::SeqCst) {
                     break;
                 }
                 let (found, err) =
@@ -618,7 +630,7 @@ pub fn start_import_scan(
                         all.push(c);
                     }
                 }
-                if let Ok(mut s) = scan_state().lock() {
+                if let Some(mut s) = active_list(&cancel) {
                     s.list.done = i + 1;
                 }
             }
@@ -628,11 +640,11 @@ pub fn start_import_scan(
             all.truncate(MAX_CANDIDATES);
         }
         if let Some(w) = warning
-            && let Ok(mut s) = scan_state().lock()
+            && let Some(mut s) = active_list(&cancel)
         {
             s.list.warning = w;
         }
-        run_alive_phase(st, all, gate_ms, timeout_sec, provider_after, select_after).await;
+        run_alive_phase(st, all, gate_ms, (timeout_sec, alive_url()), provider_after, select_after, cancel).await;
     });
     json!({
         "ok": true,

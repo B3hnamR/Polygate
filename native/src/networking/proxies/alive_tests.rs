@@ -75,3 +75,82 @@ fn verified_pool_keeps_latency_order_after_reload_and_removal() {
     assert_eq!(restored.remove_by_url_or_masked(&HashSet::from([slow])), 1);
     assert!(urls().is_empty());
 }
+
+#[tokio::test]
+async fn refused_proxy_batch_finishes_once_and_stopped_generations_cannot_publish() {
+    let (_dir, state, _, _) = crate::gateway::native_mcp_http::tests::fixture().await;
+    let (mut list, _) = native_proxy_parser::parse_proxy_text("203.0.113.7:8080", "all", false);
+    assert_eq!(list.len(), 3);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    for row in &mut list {
+        row.host = addr.ip().to_string();
+        row.port = addr.port();
+        row.url = format!("{}://{addr}", row.proto);
+        row.proxy = row.url.clone();
+    }
+    let (old, new) = {
+        let mut s = scan_state().lock().unwrap();
+        s.list = EngineJob {
+            running: true,
+            ..Default::default()
+        };
+        let old = s.list.cancel.clone();
+        s.list.stop(now_ms());
+        assert_eq!(s.list.phase, "stopped");
+        s.list = EngineJob {
+            running: true,
+            kind: "import".into(),
+            ..Default::default()
+        };
+        (old, s.list.cancel.clone())
+    };
+    assert!(old.load(Ordering::SeqCst));
+    assert!(active_list(&old).is_none());
+    run_alive_phase(
+        state.clone(),
+        vec![],
+        2500,
+        (2, "https://127.0.0.1:443/cdn-cgi/trace".into()),
+        String::new(),
+        false,
+        old,
+    )
+    .await;
+    assert_eq!(list_snapshot()["running"], true);
+    let refused = async {
+        for _ in 0..3 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.read_u8().await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 407 Refused\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(
+            run_alive_phase(
+                state.clone(),
+                list,
+                2500,
+                (2, "https://127.0.0.1:443/cdn-cgi/trace".into()),
+                String::new(),
+                false,
+                new
+            ),
+            refused
+        );
+    })
+    .await
+    .unwrap();
+    let job = list_snapshot();
+    assert_eq!(job["running"], false);
+    assert_eq!(job["phase"], "done");
+    assert_eq!(job["done"], 3);
+    assert_eq!(job["total"], 3);
+    assert_eq!(job["passed"], 0);
+    assert!(job["message"].as_str().unwrap().contains("0 of 3"));
+    assert_eq!(state.proxies.total_count(), 0);
+    scan_state().lock().unwrap().list = EngineJob::default();
+}
