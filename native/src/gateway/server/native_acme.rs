@@ -934,7 +934,7 @@ pub(super) async fn renew_candidate(
             )
         }
         Err(e) => (
-            200,
+            502,
             json!({
                 "ok": false,
                 "mode": mode,

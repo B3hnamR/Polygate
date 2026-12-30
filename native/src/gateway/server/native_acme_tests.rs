@@ -364,9 +364,7 @@ async fn stale_failed_issuance_preserves_new_configuration_and_stop_drops_reques
             newer
         };
         let (status, result) = timeout(Duration::from_secs(2), job).await.unwrap().unwrap();
-        if cancel {
-            assert_eq!(status, 409);
-        }
+        assert_eq!(status, if cancel { 409 } else { 502 });
         assert_eq!(result["ok"], false);
         release.notify_one();
         tokio::task::yield_now().await;
