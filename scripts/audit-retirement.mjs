@@ -189,7 +189,17 @@ tested('ported','access_checks_expiry_budget_identity_and_dashboard_authority','
 tested('covered','exact_consent_and_key_grants_intersect','mcp-access-policy:17')
 tested('ported',['configuration_cannot_consume_the_first_message','command_inherits_only_public_environment','program_preserves_literal_arguments_and_working_directory'],'mcp-program:4 mcp-program:16')
 tested('ported','retirement_is_idempotent_and_preserves_external_clients','retired-workspace:5')
-tested('partial','model_loopback','model-writer:19 model-writer:39')
+const staleModel = 'failed_refresh_and_delayed_generation_cannot_publish_retired_rows'
+const rollbackModels = 'failed_delete_rolls_back_upsert_and_next_commit_survives_reopen'
+tested('ported',['model_loopback',staleModel,rollbackModels],'model-writer:19')
+tested('ported','model_edits_survive_stale_catalog_and_failed_preference_writes','model-writer:39')
+// SQLite batches and the live registry now have separate publication paths.
+tested('partial',[rollbackModels,staleModel],'catalog-transaction:6')
+const droppedProbe = 'dashboard_disconnect_releases_single_probe_and_preserves_detached_checks'
+tested('ported',droppedProbe,'cancel:14 cancel:38')
+tested('partial',droppedProbe,'cancel:64')
+tested('ported','detached_delivery_times_out_without_cancelling_the_next_call','cancel:54')
+decisions.set('gateway-origin-regressions:26',['obsolete','Retired JS Gateway.close() called twice on one handle. Native Gateway has one owning Drop in gateway/mod.rs. HTTP shutdown is a separate operation.'])
 tested('partial','catalog_preferences_and_cooldowns_survive_concurrent_provider_refresh','catalog-reconciliation:22')
 tested('ported','multi_attempt_rollup_is_atomic_and_rejects_duplicate_debits','activity-transaction:6')
 tested('ported','upstream_error_stops_before_success_in_same_or_next_chunk','stream-backpressure:35')
@@ -222,7 +232,7 @@ tested('ported','credential_delimiters_keep_the_validated_proxy_authority','netw
 tested('ported','trace_and_no_content_probes_require_the_expected_response','proxy-engine:118')
 tested('partial',['verified_pool_keeps_latency_order_after_reload_and_removal','pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal'],'proxy-engine:47')
 tested('ported','kilo_refresh_reconciles_only_successful_catalogs','catalog-reconciliation:43')
-tested('partial',['kilo_refresh_reconciles_only_successful_catalogs','replaced_retired_and_manually_reset_models_ignore_late_results'],'catalog-reconciliation:47')
+tested('ported',['kilo_refresh_reconciles_only_successful_catalogs',staleModel,rollbackModels],'catalog-reconciliation:47')
 tested('ported','saved_direct_toggle_and_disabled_mcp_pin_never_leak_to_direct','direct-off:49 direct-off:61')
 tested('ported','demand_controls_reads_until_one_terminal_frame','stream-backpressure:48 stream-backpressure:74 stream-backpressure:191')
 tested('ported','dropping_paused_or_pending_body_cancels_once','stream-backpressure:86 stream-backpressure:97')
@@ -541,7 +551,7 @@ tested('ported','forced_custom_tool_survives_core_trimming','protocol-regression
 tested('partial','deferred_ids_and_original_tool_names_survive_parallel_streams','protocol-regressions:142')
 tested('ported','deferred_ids_and_original_tool_names_survive_parallel_streams','protocol-regressions:161')
 tested('ported','invalid_https_admin_requests_preserve_the_vault_and_listener_state','core:938')
-tested('partial','serves_live_https_with_hsts_over_loopback','core:943')
+tested('ported','dashboard_custom_tls_roundtrip_sets_secure_sessions_and_restores_http','core:943')
 tested('ported','warp_preflight_rejects_missing_directory_and_non_executable_helpers','warp-helper:78 core:996')
 tested('partial','warp_preflight_rejects_missing_directory_and_non_executable_helpers','core:1002')
 tested('partial','registration_errors_prefer_the_cause_over_invocation_noise','warp-helper:36')
