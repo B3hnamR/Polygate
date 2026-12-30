@@ -203,3 +203,87 @@ async fn pool_settings_and_proxy_actions_reject_invalid_edits_atomically() {
     }
     assert_eq!(post("proxies/stop", json!({})).await.unwrap().status(), 200);
 }
+
+#[tokio::test]
+async fn dashboard_pool_pages_and_filters_keep_global_stage_counts() {
+    let f = fixture().await;
+    let pool = &f.state.proxies;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    for i in 0..120 {
+        let scheme = if i % 4 == 0 { "socks5" } else { "http" };
+        let url = format!("{scheme}://192.0.2.{i}:8080");
+        pool.add(i.to_string(), &url).unwrap();
+        match i {
+            0..=9 => {
+                pool.set_health(&url, "ready", 80 + i, true, "", 0, 0, now);
+                pool.set_api_result(&url, true, 200 + i, now);
+            }
+            10..=29 => pool.set_api_result(&url, true, 300 + i, now),
+            30..=34 => pool.mark_exhausted_exit(&url, now + 3_600_000, now),
+            35..=44 => pool.set_health(&url, "unreachable", 0, false, "", now + 60_000, 0, now),
+            45 => pool.set_api_result(&url, true, 9000, now),
+            _ => {}
+        }
+    }
+    let get = |query: &str| {
+        let request = f
+            .client
+            .get(format!("{}/admin/pool?{query}", f.base))
+            .bearer_auth("synthetic");
+        async move {
+            request
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        }
+    };
+    let counts = json!({"all":120,"ready":10,"api":20,"exhausted":5,"failed":11,"untested":74});
+    let all = get("").await;
+    assert_eq!(all["counts"], counts);
+    assert_eq!(all["total"], 120);
+    assert_eq!(all["page"], 1);
+    assert_eq!(all["pages"], 3);
+    assert_eq!(all["entries"].as_array().unwrap().len(), 50);
+    assert_eq!(all["entries"][0]["stage"], "ready");
+    assert_eq!(get("page=3").await["entries"].as_array().unwrap().len(), 20);
+    assert_eq!(get("page=99").await["page"], 3);
+    assert_eq!(get("page=0").await["page"], 1);
+    assert_eq!(get("pageSize=5").await["pageSize"], 10);
+    for stage in ["ready", "exhausted", "failed", "api", "untested"] {
+        let tab = get(&format!("tab={stage}")).await;
+        assert_eq!(tab["counts"], counts);
+        assert_eq!(tab["total"], counts[stage]);
+        assert!(
+            tab["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["stage"] == stage)
+        );
+    }
+    assert_eq!(get("proto=socks5").await["total"], 30);
+    assert_eq!(
+        get("q=192.0.2.7%3A").await["entries"][0]["host"],
+        "192.0.2.7"
+    );
+    assert_eq!(
+        get("q=192.0.2.45%3A").await["entries"][0]["stage"],
+        "failed"
+    );
+    assert_eq!(get("tab=api").await["entries"][0]["host"], "192.0.2.10");
+    let sorted = get("tab=api&sort=api").await;
+    let ms = sorted["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["health"]["api"]["latency"].as_u64().unwrap());
+    assert!(ms.eq(310..330));
+}
