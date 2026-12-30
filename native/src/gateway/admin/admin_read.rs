@@ -64,6 +64,16 @@ pub fn mask_url(raw: &str) -> String {
     url.to_string()
 }
 
+pub(super) fn public_route(route: &Value) -> Value {
+    let Some(mut obj) = route.as_object().cloned() else { return route.clone() };
+    let has_token = obj.get("token").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+    obj.insert("token".into(), Value::String(if has_token { MASK } else { "" }.into()));
+    if let Some(url) = obj.get("url").and_then(Value::as_str) {
+        obj.insert("url".into(), Value::String(mask_url(url)));
+    }
+    Value::Object(obj)
+}
+
 fn mask_string_map(val: &Value) -> Value {
     let Some(obj) = val.as_object() else {
         return val.clone();
@@ -159,23 +169,7 @@ pub fn public_settings(raw: &Value) -> Value {
                     let masked: Vec<Value> = arr
                         .iter()
                         .filter(|r| !r.get("ephemeral").and_then(Value::as_bool).unwrap_or(false))
-                        .map(|r| {
-                            let Some(mut obj) = r.as_object().cloned() else {
-                                return r.clone();
-                            };
-                            let has_tok = obj
-                                .get("token")
-                                .and_then(Value::as_str)
-                                .is_some_and(|s| !s.is_empty());
-                            obj.insert(
-                                "token".into(),
-                                Value::String(if has_tok { MASK } else { "" }.to_owned()),
-                            );
-                            if let Some(url) = obj.get("url").and_then(Value::as_str) {
-                                obj.insert("url".into(), Value::String(redact_url(url)));
-                            }
-                            Value::Object(obj)
-                        })
+                        .map(public_route)
                         .collect();
                     out.insert(k.clone(), Value::Array(masked));
                 }

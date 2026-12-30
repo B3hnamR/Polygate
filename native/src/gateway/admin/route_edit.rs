@@ -1,5 +1,5 @@
 //! Validate a route edit against the same settings snapshot that will be saved.
-use super::{admin_crud, direct};
+use super::{admin_crud, admin_read, direct};
 use axum::{http::StatusCode, response::Response};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -100,10 +100,24 @@ pub(super) fn change(settings: &mut Value, path: &str, v: &Value) -> Result<Valu
         }
     }
     if editing {
-        let route =
-            admin_crud::upsert_route(settings, v.as_object().ok_or_else(|| invalid("bad_json"))?)
-                .map_err(invalid)?;
-        return Ok(json!({"ok":true,"id":route["id"],"route":route}));
+        let mut input = v.as_object().ok_or_else(|| invalid("bad_json"))?.clone();
+        if let Some(submitted) = input.get("url").and_then(Value::as_str) {
+            // Only reuse the saved URL when this route's exact public projection
+            // was echoed. Never transplant credentials into an edited address.
+            let previous = existing.and_then(|r| r["url"].as_str());
+            if previous.is_some_and(|raw| admin_read::mask_url(raw) == submitted) {
+                input.remove("url");
+            } else if let Ok(url) = url::Url::parse(submitted.trim())
+                && ((url.username() == "redacted" && url.password() == Some("redacted"))
+                    || url.query_pairs().any(|(_, v)| v == admin_crud::MASK))
+            {
+                return Err(invalid(
+                    "Enter the credentials again for the changed route address.",
+                ));
+            }
+        }
+        let route = admin_crud::upsert_route(settings, &input).map_err(invalid)?;
+        return Ok(json!({"ok":true,"id":route["id"],"route":admin_read::public_route(&route)}));
     }
     if deleting {
         admin_crud::delete_route(settings, id).map_err(invalid)?;

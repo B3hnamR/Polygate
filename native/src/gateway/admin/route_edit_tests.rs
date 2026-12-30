@@ -228,3 +228,59 @@ async fn dashboard_persists_custom_prefix_pins_and_clear_without_silent_fallback
         assert_eq!(get(), stored);
     }
 }
+
+#[tokio::test]
+async fn renaming_a_masked_route_preserves_login_and_mcp_dependency_without_echoing_secrets() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    std::fs::write(dir.join("vault.key"), [52u8; 32]).unwrap();
+    let raw = "http://user:fixture-secret@127.0.0.1:12345/?token=query-secret&view=one";
+    let mut s = settings();
+    s["providers"] = json!([]);
+    s["routes"][1]["url"] = json!(raw);
+    s["routes"][1]["token"] = json!("fixture-token");
+    s["mcp"] = json!({"enabled":false,"servers":[{"id":"depends","enabled":false,"transport":"http","routeId":"a","url":"https://mcp.example"}]});
+    crate::storage::save_settings(dir, s.clone()).unwrap();
+    let mut shown = admin_read::public_settings(&s)["routes"][1].clone();
+    shown["name"] = json!("Renamed proxy");
+    let reply = save(dir, "/admin/routes", &shown);
+    assert_eq!(reply.status(), StatusCode::OK);
+    let response: Value = serde_json::from_slice(
+        &axum::body::to_bytes(reply.into_body(), 65536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(response["route"], shown);
+    for secret in ["fixture-secret", "fixture-token", "query-secret"] {
+        assert!(!response.to_string().contains(secret));
+    }
+    let saved = crate::storage::load_settings(dir).unwrap();
+    assert_eq!(saved["routes"][1]["url"], raw);
+    assert_eq!(saved["routes"][1]["token"], "fixture-token");
+    assert_eq!(saved["routes"][1]["name"], "Renamed proxy");
+    for replacement in ["127.0.0.2", "localhost"] {
+        let mut edited = shown.clone();
+        edited["url"] = json!(
+            shown["url"]
+                .as_str()
+                .unwrap()
+                .replace("127.0.0.1", replacement)
+        );
+        edited["token"] = json!("");
+        assert_eq!(
+            save(dir, "/admin/routes", &edited).status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let refused = save(dir, DELETE, &json!({"id":"a"}));
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(refused.into_body(), 65536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(body["error"]["message"].as_str().unwrap().contains("MCP"));
+    assert_eq!(crate::storage::load_settings(dir).unwrap(), saved);
+}
