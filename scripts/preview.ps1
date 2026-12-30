@@ -1,6 +1,6 @@
 # Local, unpacked Windows preview. Never uploads, tags or publishes.
 [CmdletBinding()]
-param()
+param([switch]$OfflineHelpers)
 $ErrorActionPreference='Stop'
 Set-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $root=(Get-Location).Path
@@ -10,6 +10,10 @@ $revision=git rev-parse --short HEAD
 if ($LASTEXITCODE){throw 'Cannot determine revision'}
 $output=Join-Path $root ("build\preview-"+$revision+"-"+(Get-Date -Format 'yyyyMMdd-HHmmss'))
 if(Test-Path -LiteralPath $output){throw 'Output already exists'}
+$helperArgs=@('scripts/fetch-wireproxy.py','windows-amd64')
+if ($OfflineHelpers) { $helperArgs+='--offline' }
+& python @helperArgs
+if ($LASTEXITCODE) {throw 'Could not verify the Windows wireproxy helper'}
 if (!(Test-Path node_modules/.bin/vite.cmd)){npm.cmd ci --ignore-scripts; if($LASTEXITCODE){exit $LASTEXITCODE}}
 & (Join-Path $PSScriptRoot 'check-preview-inputs.ps1')
 npm.cmd run build:ui

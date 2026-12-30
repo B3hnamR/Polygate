@@ -4,7 +4,7 @@ param()
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $required=@('LICENSE','THIRD_PARTY_NOTICES.md','vendor/licenses','vendor/bridge/LICENSE',
-  'vendor/protocols/LICENSE','resources/generator/main.py','resources/generator/qwenwork_signup.py')
+  'vendor/protocols/LICENSE','resources/warp/README.md','resources/warp/usque.patch','resources/generator/main.py','resources/generator/qwenwork_signup.py')
 $helpers=@{
   surfshark=@('wireproxy-windows-amd64.exe')
   warp=@('usque-windows-amd64.exe')
@@ -13,6 +13,7 @@ $helpers=@{
 foreach ($area in $helpers.Keys) {
   $folder=Join-Path $root "resources/$area"
   $required+="resources/$area/sha256.txt"
+  $required+="resources/$area/LICENSE"
   $manifest=Get-Content -LiteralPath (Join-Path $folder 'sha256.txt')
   foreach ($name in $helpers[$area]) {
     $pattern='^[a-f0-9]{64} [ *]'+[regex]::Escape($name)+'$'

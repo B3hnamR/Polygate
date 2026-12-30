@@ -9,6 +9,9 @@ case "$(uname -m)" in
   *) echo "Unsupported CPU" >&2; exit 1 ;;
 esac
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/native/target}"
+helper_args=("linux-$arch")
+if [[ "${POLYGATE_OFFLINE_HELPERS:-0}" == 1 ]]; then helper_args+=(--offline); fi
+python3 scripts/fetch-wireproxy.py "${helper_args[@]}"
 npm ci --ignore-scripts
 npm run build:ui
 cargo build --manifest-path native/Cargo.toml --release --no-default-features --locked --bin polygate-v2
