@@ -222,7 +222,7 @@ tested('ported','credential_delimiters_keep_the_validated_proxy_authority','netw
 tested('ported','trace_and_no_content_probes_require_the_expected_response','proxy-engine:118')
 tested('partial',['verified_pool_keeps_latency_order_after_reload_and_removal','pool_restores_two_loopback_proxies_and_uses_healthy_peer_after_refusal'],'proxy-engine:47')
 tested('ported','kilo_refresh_reconciles_only_successful_catalogs','catalog-reconciliation:43')
-tested('partial','kilo_refresh_reconciles_only_successful_catalogs','catalog-reconciliation:47')
+tested('partial',['kilo_refresh_reconciles_only_successful_catalogs','replaced_retired_and_manually_reset_models_ignore_late_results'],'catalog-reconciliation:47')
 tested('ported','saved_direct_toggle_and_disabled_mcp_pin_never_leak_to_direct','direct-off:49 direct-off:61')
 tested('ported','demand_controls_reads_until_one_terminal_frame','stream-backpressure:48 stream-backpressure:74 stream-backpressure:191')
 tested('ported','dropping_paused_or_pending_body_cancels_once','stream-backpressure:86 stream-backpressure:97')
@@ -638,6 +638,8 @@ tested('partial',['deepai_login_pkce_callback_exchanges_and_enrolls_account','de
 tested('ported','deepai_manual_exchange_retries_transient_errors_only_and_is_single_use','deepai-protocol:197')
 tested('ported','large_auto_catalog_reports_the_same_winner_and_bounds_skips','followup-integration:37 followup-integration:47 followup-integration:53')
 tested('ported','explicit_single_answer_and_missing_second_choice_have_distinct_endings','followup-integration:60 followup-integration:67')
+tested('ported','concurrent_model_outcomes_increment_once_each_without_crossing_models','ordered-health:10')
+tested('ported','replaced_retired_and_manually_reset_models_ignore_late_results','ordered-health:24 ordered-health:38')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
