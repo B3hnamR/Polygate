@@ -1,4 +1,13 @@
 //! Unit and loopback tests for `native_acme`.
+async fn free_challenge_port() -> u16 {
+    tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
 use super::native_acme::*;
 use serde_json::json;
 use std::fs;
@@ -250,6 +259,7 @@ async fn issues_and_renews_certificate_against_loopback_mock_acme_ca() {
             "mode": "acme",
             "domain": "gw.example.com",
             "email": "ops@example.test",
+            "httpPort": free_challenge_port().await,
             "directoryUrl": format!("{base}/dir"),
         }
     });
@@ -344,8 +354,7 @@ async fn stale_failed_issuance_preserves_new_configuration_and_stop_drops_reques
         });
         let root = tempfile::tempdir().unwrap();
         fs::write(root.path().join("vault.key"), [0x76; 32]).unwrap();
-        // Keep the mock challenge port occupied by our loopback fixture.
-        let config = json!({"providers":[],"https":{"mode":"domain","domain":"gw.example.test","httpPort":addr.port(),"directoryUrl":format!("http://{addr}/directory")}});
+        let config = json!({"providers":[],"https":{"mode":"domain","domain":"gw.example.test","httpPort":free_challenge_port().await,"directoryUrl":format!("http://{addr}/directory")}});
         crate::storage::save_settings(root.path(), config.clone()).unwrap();
         let p = root.path().to_owned();
         let job = tokio::spawn(async move {

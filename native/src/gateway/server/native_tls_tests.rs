@@ -479,3 +479,79 @@ async fn registered_tls_requires_complete_readable_pair_and_survives_managed_reb
     );
     tls::shutdown();
 }
+
+#[tokio::test]
+async fn failed_challenge_bind_and_issuance_keep_actual_redirect_and_saved_port() {
+    use super::{native_acme as acme, native_tls_server as tls};
+    use crate::storage::{load_settings, save_settings};
+    use tokio::net::TcpListener;
+    let _guard = tls::TEST_RUNTIME.lock().await;
+    tls::register_router(Router::new());
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    std::fs::write(dir.join("vault.key"), [0x61; 32]).unwrap();
+    let (cert, key) = generate_self_signed_p256_pem();
+    let reserve = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirect = reserve.local_addr().unwrap().port();
+    drop(reserve);
+    let live = json!({"https":{"mode":"custom","port":0,"bindHost":"127.0.0.1","redirect":true,
+       "domain":"localhost","httpPort":redirect,"certPem":cert,"keyPem":key}});
+    let bound = start_or_reload(Router::new(), dir, &live).await.unwrap();
+    let saved = json!({"providers":[],"https":{"mode":"off","httpPort":0}});
+    save_settings(dir, saved.clone()).unwrap();
+    let ca = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = ca.local_addr().unwrap();
+    let app = Router::new().route(
+        "/directory",
+        get(|| async { axum::http::StatusCode::BAD_GATEWAY }),
+    );
+    let server = tokio::spawn(async move { axum::serve(ca, app).await.unwrap() });
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let busy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = busy.local_addr().unwrap().port();
+    let mut blocker = Some(busy);
+    for bind_failure in [true, false] {
+        if !bind_failure {
+            drop(blocker.take());
+        }
+        let candidate = json!({"mode":"domain","domain":"gw.example.test","httpPort":port,"directoryUrl":format!("http://{addr}/directory")});
+        let (status, result) = acme::renew_candidate(
+            &client,
+            dir,
+            Some(&saved["https"]),
+            candidate,
+            tls::revision(),
+        )
+        .await;
+        assert_eq!(status, 502, "{result}");
+        assert_eq!(
+            result["error"]
+                .as_str()
+                .unwrap()
+                .contains("Could not listen"),
+            bind_failure,
+            "{result}"
+        );
+        assert_eq!(load_settings(dir).unwrap(), saved);
+        assert_eq!(runtime_status().1, Some(bound.to_string()));
+        assert!(tls::serves_challenges(redirect));
+        let res = client
+            .get(format!("http://127.0.0.1:{redirect}/catalog"))
+            .header("host", "localhost")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 308);
+        assert_eq!(
+            res.headers()["location"],
+            format!("https://localhost:{}/catalog", bound.port())
+        );
+    }
+    let _released = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    server.abort();
+    tls::shutdown();
+}

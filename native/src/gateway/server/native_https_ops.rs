@@ -170,7 +170,13 @@ pub async fn spawn_http01_listener(port: u16) -> Result<Http01Guard, String> {
             }
         }),
     );
-    let addr = SocketAddr::from(([0, 0, 0, 0], port));
+    // Unit tests use local mock authorities and must never expose challenge ports.
+    let host = if cfg!(test) {
+        Ipv4Addr::LOCALHOST
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    };
+    let addr = SocketAddr::from((host, port));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(|e| format!("Could not listen on port {port} for ACME HTTP-01 ({e})"))?;
