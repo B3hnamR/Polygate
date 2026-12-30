@@ -78,6 +78,20 @@ fn provider(headers: &HeaderMap, bytes: &Bytes, seen: &Requests) -> Response {
         "blocked" => (StatusCode::FORBIDDEN, "refused").into_response(),
         "model-only" => (StatusCode::TOO_MANY_REQUESTS,axum::Json(json!({"error":{"scope":"model"}}))).into_response(),
         "unknown-limit" => (StatusCode::TOO_MANY_REQUESTS,"busy").into_response(),
+        "drip" | "stall" => {
+            use futures_util::StreamExt;
+            let stall = body["model"] == "stall";
+            let chunks = futures_util::stream::iter(0..6).then(move |index| async move {
+                if stall && index > 0 {
+                    std::future::pending::<()>().await;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(220)).await;
+                let finish = (index == 5).then_some("stop");
+                let chunk = json!({"choices":[{"index":0,"delta":{"content":format!("part {index}")},"finish_reason":finish}]});
+                Ok::<_, std::io::Error>(format!("data: {chunk}\n\n"))
+            });
+            ([(header::CONTENT_TYPE, "text/event-stream")], axum::body::Body::from_stream(chunks)).into_response()
+        }
         "gone" => (StatusCode::NOT_FOUND,"gone").into_response(),
         "unsafe" => sse(&[
             json!({"choices":[{"index":0,"delta":{"content":"ok"}}]}),

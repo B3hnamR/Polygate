@@ -839,7 +839,8 @@ pub(super) async fn handle(
             }
             let observer =
                 observer.on_end(Box::new(move |ending, usage| attempt.ended(ending, usage)));
-            match native_reply::collect(upstream, observer, timeout).await.0 {
+            let (reply, _, timed_out) = native_reply::collect_with_deadline(upstream, observer, timeout).await;
+            match reply {
                 Ok(mut data) => {
                     super::native_routing::repair_completion_tool_args(
                         &mut data,
@@ -878,7 +879,7 @@ pub(super) async fn handle(
                     continue;
                 }
                 Err(message) => {
-                    last = upstream_refusal(502, format!("{}: {message}", model.id));
+                    last = upstream_refusal(if timed_out { 504 } else { 502 }, format!("{}: {message}", model.id));
                     break;
                 }
             }

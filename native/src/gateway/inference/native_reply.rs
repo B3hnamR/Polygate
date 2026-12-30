@@ -460,9 +460,19 @@ pub(super) fn relay(
 /// Reads the whole chat SSE body and reassembles one `chat.completion`.
 pub(super) async fn collect(
     chat: Body,
-    mut observer: Observer,
+    observer: Observer,
     idle: Duration,
 ) -> (Result<Value, String>, Usage) {
+    let (result, usage, _) = collect_with_deadline(chat, observer, idle).await;
+    (result, usage)
+}
+
+// Keep timeout evidence separate from messages supplied by the upstream.
+pub(super) async fn collect_with_deadline(
+    chat: Body,
+    mut observer: Observer,
+    idle: Duration,
+) -> (Result<Value, String>, Usage, bool) {
     let mut source = chat.into_data_stream();
     let mut sse = Vec::new();
     while !observer.stopped() {
@@ -485,7 +495,7 @@ pub(super) async fn collect(
         Some(message) => Err(message.clone()),
         None => Ok(assemble(&sse, observer.done)),
     };
-    (reply, observer.usage())
+    (reply, observer.usage(), observer.timed_out)
 }
 
 #[derive(Default)]

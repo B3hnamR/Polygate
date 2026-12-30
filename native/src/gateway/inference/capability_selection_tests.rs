@@ -549,3 +549,66 @@ async fn aliases_skip_disabled_providers_and_rank_available_rows_before_applying
     ask(&f, "text", false, json!("hi"), "oa/b", "").await;
     assert_eq!(f.call_count(), 2);
 }
+
+#[tokio::test]
+async fn auto_retires_gone_model_and_answers_with_the_next_candidate() {
+    let f = setup().await;
+    let mut gone = f.models.get("oa/a").unwrap();
+    gone.upstream_id = "gone".into();
+    f.models.upsert(gone);
+    let response = f
+        .json(
+            "/v1/chat/completions",
+            json!({"model":"auto","messages":[{"role":"user","content":"hi"}]}),
+        )
+        .await;
+    assert_eq!(
+        f.requests()
+            .iter()
+            .map(|row| row["model"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["gone", "text"]
+    );
+    assert_eq!(response["choices"][0]["message"]["content"], "hello");
+    assert_eq!(f.models.get("oa/a").unwrap().state, ModelState::Unavailable);
+}
+
+#[tokio::test]
+async fn collected_chat_allows_sustained_output_and_returns_504_on_silence() {
+    let f = setup().await;
+    crate::storage::update_settings(&f.state_dir, |s| {
+        s["timeoutMs"] = json!(1000);
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    for (model, expected) in [("drip", 200), ("stall", 504)] {
+        let id = format!("oa/{model}");
+        f.models.upsert(ModelRecord {
+            id: id.clone(),
+            provider_id: "oa".into(),
+            upstream_id: model.into(),
+            state: ModelState::Available,
+            ..Default::default()
+        });
+        let start = std::time::Instant::now();
+        let request =
+            json!({"model":id,"messages":[{"role":"user","content":"hi"}],"stream":false});
+        let (status, reply) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            f.send("/v1/chat/completions", request),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, expected, "{reply}");
+        assert!(start.elapsed().as_millis() >= 1000);
+        assert!(
+            reply.contains(if model == "stall" {
+                "stopped responding"
+            } else {
+                "part 5"
+            }),
+            "{reply}"
+        );
+    }
+}
