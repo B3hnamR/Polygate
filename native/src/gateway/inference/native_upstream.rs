@@ -226,6 +226,25 @@ async fn checked_attempt(
     Ok(result)
 }
 
+fn begin_relay_attempt(feedback: &mut Feedback) {
+    *feedback = Feedback::default();
+    // A transport failure before headers has no HTTP delivery evidence.
+    super::native_retry::received(0, None);
+}
+
+#[tokio::test]
+async fn relay_retry_before_headers_does_not_inherit_the_previous_response() {
+    for previous in [409, 429] {
+        let (_, hint) = super::native_retry::observe(async {
+            super::native_retry::received(previous, Some("300"));
+            let mut feedback = Feedback { confirmed: true, ..Default::default() };
+            begin_relay_attempt(&mut feedback);
+            assert!(!feedback.confirmed);
+        }).await;
+        assert_eq!(hint, (0, 0));
+    }
+}
+
 pub(super) async fn send_with_feedback(
     state: &StandaloneState,
     target: Target<'_>,
@@ -257,7 +276,7 @@ pub(super) async fn send_with_feedback(
             now: target.now,
             incoming_headers: target.incoming_headers.clone(),
         };
-        *feedback = Feedback::default();
+        begin_relay_attempt(feedback);
         let res = Box::pin(checked_attempt(state, attempt, body.clone(), feedback)).await;
         let retryable = matches!(
             &res,
