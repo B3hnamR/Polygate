@@ -160,6 +160,11 @@ async fn dashboard_mcp_access_changes_take_effect_without_resetting_server() {
         status["result"].is_object() && status["result"]["isError"] != true,
         "{status}"
     );
+    let mut snapshot = crate::storage::load_settings(&f.state_dir).unwrap();
+    f.state.keys.overlay(&mut snapshot);
+    for field in ["used", "requests", "lastUsed"] {
+        assert_eq!(snapshot["keys"][0][field].as_u64().unwrap_or_default(), 0);
+    }
     let names = |v: &Value, name: &str| {
         v["result"]["tools"]
             .as_array()
