@@ -45,6 +45,7 @@ pub(super) struct Observer {
     guard: Option<ToolGuard>,
     asked: usize,
     finished: Vec<u64>,
+    other_choice_seen: bool,
     done: bool,
     error: Option<String>,
     exceeded: bool,
@@ -72,6 +73,7 @@ impl Observer {
             guard,
             asked: asked.max(1),
             finished: Vec::new(),
+            other_choice_seen: false,
             done: false,
             error: None,
             exceeded: false,
@@ -236,6 +238,10 @@ impl Observer {
         }
         if !self.complete() {
             self.fail(CUT_SHORT, &mut out);
+        } else if !self.stopped() {
+            // All requested choices finished without an explicit terminator.
+            self.line.extend_from_slice(b"data: [DONE]\n");
+            self.consume(&mut out);
         }
         out
     }
@@ -260,9 +266,10 @@ impl Observer {
             return;
         };
         if data == b"[DONE]" {
-            // A transport terminator cannot supply missing choices. Single-choice
-            // providers may legitimately omit the individual finish_reason.
-            if self.asked > 1 && self.finished.len() < self.asked {
+            // Some SSE providers ignore n and explicitly end a single answer.
+            // Never forgive a second choice that started but did not finish.
+            let ignored_n = !self.other_choice_seen && self.finished.as_slice() == [0];
+            if self.asked > 1 && self.finished.len() < self.asked && !ignored_n {
                 return self.fail(CUT_SHORT, out);
             }
             if let Some(guard) = &mut self.guard {
@@ -318,6 +325,7 @@ impl Observer {
         }
         for choice in chunk["choices"].as_array().into_iter().flatten() {
             let index = choice["index"].as_u64().unwrap_or(0);
+            self.other_choice_seen |= index != 0;
             if choice["finish_reason"].is_string() && index < self.asked as u64 && !self.finished.contains(&index) {
                 self.finished.push(index);
             }
@@ -646,9 +654,8 @@ pub(super) fn json_as_stream(raw: &str) -> Result<String, String> {
     if data["usage"].is_object() {
         frame(json!([]), Some(&data["usage"]));
     }
-    if choices.iter().all(|c| c["finish_reason"].is_string()) {
-        out.push_str("data: [DONE]\n\n");
-    }
+    // JSON has no upstream [DONE]. Observer::end validates the requested
+    // count before emitting the downstream terminator.
     Ok(out)
 }
 

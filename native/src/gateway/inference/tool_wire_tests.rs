@@ -1,6 +1,20 @@
 use super::*;
 
 pub(super) fn answer(case: &str) -> Response {
+    if matches!(case, "one" | "both" | "ignored") {
+        let mut raw = String::new();
+        for (index, text) in ["A", "B"].into_iter().enumerate() {
+            if index == 1 && case != "both" {
+                break;
+            }
+            let row = json!({"choices":[{"index":index,"delta":{"content":text},"finish_reason":"stop"}]});
+            raw.push_str(&format!("data: {row}\n\n"));
+        }
+        if case == "ignored" {
+            raw.push_str("data: [DONE]\n\n");
+        }
+        return ([(header::CONTENT_TYPE, "text/event-stream")], raw).into_response();
+    }
     match case {
         "json"=>return axum::Json(json!({"choices":[{"index":0,"message":{"tool_calls":[{"id":"call_json","function":{"name":"read","arguments":{"path":"src/json.ts"}}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":7,"completion_tokens":3}})).into_response(),
         "error"=>return sse(&[json!({"error":{"message":"fixture stream failure"}})]),
@@ -136,4 +150,26 @@ async fn lone_cr_framing_survives_both_gateway_delivery_modes() {
         wire.contains("world") && !wire.contains("\"error\""),
         "{wire}"
     );
+}
+
+#[tokio::test]
+async fn explicit_single_answer_and_missing_second_choice_have_distinct_endings() {
+    for stream in [false, true] {
+        let f = fixture().await;
+        let mut body = ask("one", stream);
+        body["n"] = json!(2);
+        let (status, reply) = f.send(CHAT, body).await;
+        assert_eq!(status, if stream { 200 } else { 502 });
+        assert!(reply.contains("ended before a terminal event") && reply.contains("\"error\""), "{reply}");
+    }
+    for (case, expected) in [("both", vec!["A", "B"]), ("ignored", vec!["A"]), ("one", vec!["A"])] {
+        let f = fixture().await;
+        let mut body = ask(case, false);
+        if case != "one" {
+            body["n"] = json!(2);
+        }
+        let reply = f.json(CHAT, body).await;
+        let choices = reply["choices"].as_array().unwrap();
+        assert_eq!(choices.iter().map(|c| c["message"]["content"].as_str().unwrap()).collect::<Vec<_>>(), expected);
+    }
 }
