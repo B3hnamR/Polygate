@@ -64,6 +64,27 @@ async fn diagnostics_merge_bounded_request_details_and_list_short_grants() {
     assert_eq!(ids("failures"), ["r4", "r2", "offline"]);
     assert_eq!(ids("baseline"), ["r3", "old"]);
     assert!(!all.to_string().contains("sensitive") && !all.to_string().contains("private"));
+    for time in 10..120 {
+        f.state.metrics.record(RequestRecord {
+            id: format!("a/{time}"),
+            detail: Some(json!({"ok":false})),
+            time,
+            status: 502,
+            ..Default::default()
+        });
+    }
+    let capped: Value = get("failures=999&baseline=-1").await.unwrap().json().await.unwrap();
+    assert_eq!(capped["failures"].as_array().unwrap().len(), 100);
+    assert_eq!(capped["baseline"].as_array().unwrap().len(), 1);
+    let read = |id: &str| {
+        f.client.get(format!("{}/admin/request?other=1&id={id}", f.base))
+            .header("x-pg-analytics", "requests")
+            .bearer_auth("synthetic")
+            .send()
+    };
+    let detail: Value = read("a%2F119").await.unwrap().json().await.unwrap();
+    assert_eq!(detail["id"], "a/119");
+    assert_eq!(read("a%252F119").await.unwrap().status(), 404);
 }
 
 #[tokio::test]

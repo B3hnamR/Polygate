@@ -609,9 +609,11 @@ async fn dispatch_inner(state: StandaloneState, req: Request, target: super::das
         let id = parts
             .uri
             .query()
-            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("id=")))
-            .unwrap_or("");
-        if let Some(r) = state.metrics.find(id) {
+            .and_then(|q| url::form_urlencoded::parse(q.as_bytes())
+                .find(|(key, _)| key == "id")
+                .map(|(_, value)| value))
+            .unwrap_or_default();
+        if let Some(r) = state.metrics.find(&id) {
             let detail = r.detail.clone().unwrap_or_else(|| {
                 json!({
                     "cooldownsEnabled": false,
