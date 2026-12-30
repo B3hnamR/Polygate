@@ -624,6 +624,7 @@ tested('ported','inspection_never_creates_a_profile_or_migrates_activity_or_move
 tested('partial','inspection_never_creates_a_profile_or_migrates_activity_or_moves_a_bad_vault','bugfix-batch:90')
 tested('ported','auto_retires_gone_model_and_answers_with_the_next_candidate','bugfix-batch:44')
 tested('ported','collected_chat_allows_sustained_output_and_returns_504_on_silence','bugfix-batch:35')
+tested('ported','rejected_source_edits_keep_vault_bytes_and_builtin_selection_unchanged','proxy-sources-atomic:12')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
