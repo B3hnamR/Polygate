@@ -58,10 +58,17 @@ async fn probe_single_model(
     };
     // A queued check may outlive its route, catalog revision or batch.
     let fresh = crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+    let current = state.models.get(&model.id);
     if stop.is_some_and(|flag| flag.load(Ordering::SeqCst))
-        || state.models.get(&model.id).is_none_or(|current| current.revision != model.revision)
+        || current.as_ref().is_none_or(|current| current.revision != model.revision)
     {
         return json!({"id":model.id,"ok":false,"skipped":true,"summary":"Check cancelled or model changed"});
+    }
+    let now = super::native_keys::now_ms();
+    if current.is_some_and(|current| {
+        current.cooldown_until > now as f64 && current.cooldown_until > model.cooldown_until
+    }) {
+        return json!({"id":model.id,"ok":false,"skipped":true,"summary":"Model entered cooldown while waiting"});
     }
     let settings = &fresh;
     let prov_cfg = settings
@@ -75,7 +82,6 @@ async fn probe_single_model(
     else {
         return json!({"ok":false,"summary":"Provider or gateway disabled"});
     };
-    let now = super::native_keys::now_ms();
     let kind = provider["kind"].as_str().unwrap_or(&model.provider_id);
     let exit = match super::native_route_plan::provider_exit(
         settings,

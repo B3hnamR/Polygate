@@ -208,7 +208,7 @@ impl ModelRegistry {
             // Same grace period as the frozen routing reconciliation contract.
             let recent = m.state == ModelState::Available
                 && m.checked_at.saturating_add(7 * 86_400_000) > now;
-            if authoritative && !recent {
+            if authoritative && !recent && m.state != ModelState::Unavailable {
                 m.state = ModelState::Unavailable;
                 m.revision = next_revision();
                 m.error = Some(ABSENT.into());
@@ -480,6 +480,10 @@ impl ModelRegistry {
         let Some(m) = guard.get_mut(&row.id).filter(|m| m.revision == row.revision) else {
             return;
         };
+        // Inference can start a cooldown while a probe is in flight.
+        if m.cooldown_until > now_ms as f64 && m.cooldown_until > row.cooldown_until {
+            return;
+        }
         m.revision = next_revision();
         Self::apply_probe(m, status, latency_ms, ok, err, now_ms);
     }

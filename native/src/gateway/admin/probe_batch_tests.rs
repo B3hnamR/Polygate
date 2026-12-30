@@ -388,3 +388,50 @@ async fn busy_probe_leaves_model_unchecked_and_does_not_dispatch_after_disable()
     assert_eq!(result["state"], "available", "{result}");
     assert_eq!(f.call_count(), 1);
 }
+
+#[tokio::test]
+async fn queued_probe_skips_a_new_cooldown_without_sending() {
+    let f = fixture().await;
+    prepare(&f, "cooling", &["text"]);
+    let model = f.state.models.get("cooling/0").unwrap();
+    let mut settings = crate::storage::load_settings(&f.state_dir).unwrap();
+    settings["maxConcurrent"] = json!(1);
+    settings["maxQueue"] = json!(1);
+    let key = crate::gateway::native_keys::ClientKey::read(&json!({"id":"hold"}));
+    let hold = f
+        .state
+        .keys
+        .admit(&key, &settings, Duration::from_secs(1))
+        .await
+        .ok()
+        .unwrap();
+    let queued = probe_single_model(&f.state, &model, &settings, None);
+    let cool = async {
+        while f.state.keys.counts().1 == 0 {
+            tokio::task::yield_now().await;
+        }
+        let now = crate::gateway::native_keys::now_ms();
+        f.state.models.record_attempt(
+            &model.id,
+            model.revision,
+            429,
+            1,
+            Some("limited".into()),
+            now,
+            true,
+            60000,
+            0.,
+            now,
+        );
+        drop(hold);
+    };
+    let (result, ()) = timeout(Duration::from_secs(5), async { tokio::join!(queued, cool) })
+        .await
+        .unwrap();
+    assert_eq!(result["skipped"], true);
+    assert_eq!(f.call_count(), 0);
+    assert_eq!(
+        f.state.models.get(&model.id).unwrap().state,
+        ModelState::Cooldown
+    );
+}
