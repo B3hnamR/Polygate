@@ -74,3 +74,77 @@ async fn forwards_mcp_sessions_without_the_parent_secret() {
     }
     task.abort();
 }
+
+#[tokio::test]
+async fn selected_mcp_proxy_carries_events_and_shutdown_without_direct_replay() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dest = format!("http://{}/events", target.local_addr().unwrap());
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", proxy.local_addr().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let app = Router::new().fallback(move |method: axum::http::Method, headers: HeaderMap| {
+        let i = seen.fetch_add(1, Ordering::SeqCst);
+        async move {
+            assert_eq!(headers["mcp-session-id"], "abc");
+            assert!(!headers.contains_key("x-pg-input"));
+            assert_eq!(method.as_str(), ["GET", "DELETE", "GET"][i]);
+            (
+                if i == 1 {
+                    StatusCode::NO_CONTENT
+                } else if i == 2 {
+                    StatusCode::BAD_GATEWAY
+                } else {
+                    StatusCode::OK
+                },
+                [
+                    ("content-type", "text/event-stream"),
+                    ("mcp-session-id", "abc"),
+                ],
+                if i == 0 { "data: ok\n\n" } else { "" },
+            )
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(proxy, app).await.unwrap() });
+    let client = super::gateway_client().unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert("x-pg-input", "synthetic".parse().unwrap());
+    for (kind, method, status) in [
+        ("proxy", "GET", 200),
+        ("relay", "GET", 400),
+        ("proxy", "DELETE", 204),
+        ("proxy", "GET", 502),
+    ] {
+        let body = json!({"exit":{"kind":kind,"url":address},"url":dest,"mcp":{"method":method,"headers":{"mcp-session-id":"abc"}}});
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handle(&client, "synthetic", &headers, Body::from(body.to_string())),
+        )
+        .await
+        .unwrap();
+        if kind == "relay" {
+            assert_eq!(reply.err().unwrap(), StatusCode::BAD_REQUEST);
+            continue;
+        }
+        let reply = reply.unwrap();
+        assert_eq!(reply.status(), status);
+        assert_eq!(reply.headers()["mcp-session-id"], "abc");
+        if status == 200 {
+            assert_eq!(
+                to_bytes(reply.into_body(), 1024).await.unwrap(),
+                "data: ok\n\n"
+            );
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(75), target.accept())
+            .await
+            .is_err()
+    );
+    server.abort();
+}
