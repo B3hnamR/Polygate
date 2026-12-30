@@ -1,6 +1,6 @@
 [package]
 name = "polygate-v2"
-version = "2.0.0"
+version = "2.0.0-beta.1"
 edition = "2024"
 license = "AGPL-3.0-only"
 # Test the Rust contracts directly, with no external library or runtime.
