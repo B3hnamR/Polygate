@@ -76,6 +76,14 @@ pub async fn http_rpc_with_opts(
 
 /// A remote initialization may take seconds. Recheck the admitted request
 /// before sending a tool call, even when initialization was unsupported.
+fn server_info(init: &Value) -> Option<Value> {
+    let info = init.pointer("/result/serverInfo")?;
+    Some(json!({
+        "name": info["name"].as_str()?.chars().take(256).collect::<String>(),
+        "version": info["version"].as_str().unwrap_or("").chars().take(128).collect::<String>()
+    }))
+}
+
 pub(super) async fn checked_rpc(
     client: &reqwest::Client,
     url: &str,
@@ -105,14 +113,7 @@ pub(super) async fn checked_rpc(
                 send_http_once(client, url, headers, timeout, None, &init_payload).await
                 && init_doc.get("error").is_none()
             {
-                if let Some(info) = init_doc.pointer("/result/serverInfo")
-                    && let Some(name) = info["name"].as_str()
-                {
-                    server_info = Some(json!({
-                        "name": name.chars().take(256).collect::<String>(),
-                        "version": info["version"].as_str().unwrap_or("").chars().take(128).collect::<String>()
-                    }));
-                }
+                server_info = self::server_info(&init_doc);
                 sid = init_sid.filter(|s| !s.trim().is_empty());
             }
             if retry && sid.is_none() {
@@ -463,16 +464,18 @@ pub async fn stdio_rpc_entry(
             "clientInfo": { "name": "polygate", "version": env!("CARGO_PKG_VERSION") }
         }
     });
+    let mut negotiated = None;
     let mut req_id = 1u64;
     if method != "initialize" {
         let _ = write_stdio_msg(&mut stdin, init_line).await;
-        if let Ok(init_doc) = tokio::time::timeout(
+        if let Ok(Ok(init_doc)) = tokio::time::timeout(
             Duration::from_secs(5),
             read_stdio_for_id(&mut reader, 1, timeout),
         )
         .await
-            && init_doc.is_ok()
+            && init_doc.get("error").is_none()
         {
+            negotiated = server_info(&init_doc);
             let _ = write_stdio_msg(
                 &mut stdin,
                 json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
@@ -501,9 +504,28 @@ pub async fn stdio_rpc_entry(
             .unwrap_or("stdio MCP error")
             .to_owned());
     }
-    doc.get("result")
-        .cloned()
-        .ok_or_else(|| "Missing stdio MCP result".to_owned())
+    stdio_result(method, doc, negotiated)
+}
+
+fn stdio_result(method: &str, doc: Value, negotiated: Option<Value>) -> Result<Value, String> {
+    let mut result = doc.get("result").cloned().ok_or("Missing stdio MCP result")?;
+    if method == "tools/list" {
+        let listing = result.as_object_mut().ok_or("Invalid stdio MCP listing")?;
+        listing.remove("serverInfo");
+        if let Some(info) = negotiated {
+            listing.insert("serverInfo".into(), info);
+        }
+    }
+    Ok(result)
+}
+
+#[test]
+fn stdio_listing_uses_only_negotiated_public_metadata() {
+    let init = json!({"result":{"serverInfo":{"name":"fixture","version":"2","secret":"hidden"}}});
+    let doc = json!({"result":{"tools":[],"serverInfo":{"name":"spoof"}}});
+    let result = stdio_result("tools/list", doc.clone(), server_info(&init)).unwrap();
+    assert_eq!(result, json!({"tools":[],"serverInfo":{"name":"fixture","version":"2"}}));
+    assert_eq!(stdio_result("tools/list", doc, None).unwrap(), json!({"tools":[]}));
 }
 
 #[cfg(test)]
