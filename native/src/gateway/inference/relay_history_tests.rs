@@ -116,3 +116,25 @@ async fn relay_limit_counts_one_spell_and_does_not_claim_success() {
     }
     db.close().await;
 }
+
+#[test]
+fn persisted_days_keep_newer_relay_samples_and_ignore_cancellations() {
+    let store = MetricsStore::default();
+    let settings = json!({"routes":[{"id":"a","kind":"relay"}]});
+    for (day, status) in [(99, 500), (100, 302), (100, 499), (100, 200)] {
+        store.record(RequestRecord {
+            time: day * DAY,
+            route: "a".into(),
+            status,
+            ..Default::default()
+        });
+    }
+    let history = [(99, "a".into(), "ok".into(), 2)];
+    let report = store.relay_report_from_history(7, 100 * DAY, Some(&settings), &history);
+    let row = &report["relays"][0];
+    assert_eq!(row["requests"], 4);
+    assert_eq!(row["redirected"], 1);
+    assert_eq!(row["errors"], 1);
+    assert_eq!(row["failed"], 0);
+    assert_eq!(row["daily"][1]["errors"], 1);
+}

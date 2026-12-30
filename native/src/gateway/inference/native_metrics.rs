@@ -705,15 +705,24 @@ impl MetricsStore {
                 }
             }
         }
+        // A persisted day supersedes only that relay/day pair, not newer samples.
+        let persisted: std::collections::HashSet<_> = history.iter()
+            .filter(|(_, _, outcome, n)| *n > 0 && matches!(outcome.as_str(),
+                "ok" | "refused" | "used_up" | "redirected" | "failed"))
+            .map(|(day, id, _, _)| (id.as_str(), *day))
+            .collect();
         for r in &rows {
-            if r.route.is_empty() || r.route == "direct" || !route_meta.contains_key(&r.route) {
+            if r.status == 499 || r.route.is_empty() || r.route == "direct" || !route_meta.contains_key(&r.route) {
                 continue;
             }
             let day = (r.time / 86_400_000) * 86_400_000;
             let entry = by_route.entry(r.route.clone()).or_default();
-            entry.requests += 1;
             entry.ms_sum += r.ms;
             entry.ms_samples += 1;
+            if persisted.contains(&(r.route.as_str(), (day / 86_400_000) as i64)) {
+                continue;
+            }
+            entry.requests += 1;
             match r.status {
                 200..=299 => entry.ok += 1,
                 300..=399 => entry.redirected += 1,
@@ -721,24 +730,19 @@ impl MetricsStore {
                 429 => entry.used_up += 1,
                 _ => entry.failed += 1,
             }
-            if r.status >= 400 || r.status == 0 {
+            if !(200..300).contains(&r.status) {
                 entry.errors += 1;
             }
             let d = entry.daily.entry(day).or_default();
             d.0 += 1;
-            if r.status >= 400 || r.status == 0 {
+            if !(200..300).contains(&r.status) {
                 d.1 += 1;
             }
         }
-        // The persisted totals include attempts that later succeeded on a
-        // different route. Never add the in-memory window to those same days.
-        let mut replaced = std::collections::HashSet::new();
         for (day,id,outcome,n) in history {
             let Some(entry)=by_route.get_mut(id) else { continue };
             let (Ok(day),Ok(n))=(u64::try_from(*day),u64::try_from(*n)) else {continue};
-            if replaced.insert(id){
-                *entry=RelayAgg{ms_sum:entry.ms_sum,ms_samples:entry.ms_samples,..Default::default()};
-            }
+            if n == 0 || day < cutoff / 86_400_000 || day > now_ms / 86_400_000 { continue; }
             match outcome.as_str(){
                 "ok"=>entry.ok+=n,
                 "refused"=>entry.refused+=n,
