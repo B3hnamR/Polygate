@@ -224,6 +224,12 @@ pub(super) fn serves_challenges(port: u16) -> bool {
     })
 }
 
+// Tests can stop a single install at the bind boundary without delaying other tasks.
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static BEFORE_BIND: fn();
+}
+
 async fn prepare_socket(
     host: &str,
     port: u16,
@@ -238,6 +244,8 @@ async fn prepare_socket(
     {
         return Ok(socket);
     }
+    #[cfg(test)]
+    let _ = BEFORE_BIND.try_with(|hook| hook());
     TcpListener::bind(addresses.as_slice())
         .await
         .map(Arc::new)
@@ -288,7 +296,16 @@ pub(super) async fn install(
         Some(Pending { expected, revision }),
     )
     .await
+    .inspect_err(|error| record_failure(revision, error))
     .map(|_| ())
+}
+
+fn record_failure(expected: u64, error: &str) {
+    if let Ok(mut rt) = runtime().lock()
+        && rt.revision == expected
+    {
+        rt.last_error = error.to_owned();
+    }
 }
 
 async fn activate(
@@ -454,16 +471,17 @@ pub async fn reload_registered(state_dir: &Path) -> Result<Option<SocketAddr>, S
         }
         return Ok(None);
     }
-    let router = runtime().lock().ok().and_then(|rt| rt.router.clone());
-    let Some(router) = router else {
+    let current = runtime()
+        .lock()
+        .ok()
+        .and_then(|rt| rt.router.clone().map(|r| (r, rt.revision)));
+    let Some((router, expected)) = current else {
         return Ok(None);
     };
     match start_or_reload(router, state_dir, &settings).await {
         Ok(addr) => Ok(Some(addr)),
         Err(e) => {
-            if let Ok(mut rt) = runtime().lock() {
-                rt.last_error = e.clone();
-            }
+            record_failure(expected, &e);
             Err(e)
         }
     }

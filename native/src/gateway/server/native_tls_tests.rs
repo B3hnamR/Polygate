@@ -461,6 +461,7 @@ async fn registered_tls_requires_complete_readable_pair_and_survives_managed_reb
             .unwrap_err()
             .contains("Cannot bind")
     );
+    assert!(runtime_status().2.contains("Cannot bind"));
     let empty = tempfile::tempdir().unwrap();
     assert!(tls::reload_registered(empty.path()).await.is_err());
     assert_eq!(runtime_status().1, Some(bound.to_string()));
@@ -473,6 +474,7 @@ async fn registered_tls_requires_complete_readable_pair_and_survives_managed_reb
         .await
         .unwrap();
     assert!(runtime_status().0);
+    assert!(runtime_status().2.is_empty());
     assert_eq!(
         acme::read_pem_pair(root, "ip").0.as_deref(),
         candidate["certPem"].as_str()
@@ -553,5 +555,46 @@ async fn failed_challenge_bind_and_issuance_keep_actual_redirect_and_saved_port(
     }
     let _released = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     server.abort();
+    tls::shutdown();
+}
+
+#[tokio::test]
+async fn stopped_install_ignores_late_bind_success_and_failure() {
+    use super::{native_acme as acme, native_tls_server as tls};
+    use crate::storage::{load_settings, save_settings};
+    let _guard = tls::TEST_RUNTIME.lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    std::fs::write(dir.join("vault.key"), [0x61; 32]).unwrap();
+    let saved = json!({"providers":[],"https":{"mode":"off"}});
+    save_settings(dir, saved.clone()).unwrap();
+    let (cert, key) = generate_self_signed_p256_pem();
+    let busy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for port in [0, busy.local_addr().unwrap().port()] {
+        tls::register_router(Router::new());
+        let candidate = json!({"mode":"ip","bindHost":"127.0.0.1","redirect":false,"port":port,"certPem":cert,"keyPem":key});
+        let before = tls::revision();
+        let status = runtime_status();
+        let err = tls::BEFORE_BIND
+            .scope(
+                stop,
+                tls::install(dir, Some(&saved["https"]), &candidate, before),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains(if port == 0 {
+                "changed during reload"
+            } else {
+                "Cannot bind"
+            }),
+            "{err}"
+        );
+        assert_ne!(before, tls::revision());
+        assert_eq!(runtime_status(), status);
+        assert!(!tls::http_listener_active());
+        assert_eq!(load_settings(dir).unwrap(), saved);
+        assert!(!acme::pair_present(dir, "ip"));
+    }
     tls::shutdown();
 }
