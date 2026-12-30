@@ -132,3 +132,31 @@ async fn invalid_https_admin_requests_preserve_the_vault_and_listener_state() {
         assert_eq!(tls::revision(), revision);
     }
 }
+
+#[tokio::test]
+async fn startup_waits_outside_installation_and_apply_off_takes_one_lock() {
+    let _runtime = tls::TEST_RUNTIME.lock().await;
+    let (dir, state, _, _) = crate::gateway::native_mcp_http::tests::fixture().await;
+    let mut saved = crate::storage::load_settings(dir.path()).unwrap();
+    saved["https"] = json!({"mode":"custom","active":true,"port":8443});
+    crate::storage::save_settings(dir.path(), saved).unwrap();
+    {
+        let _busy = ISSUANCE.lock().await;
+        let startup = maintenance(reqwest::Client::new(), dir.path().to_owned());
+        tokio::pin!(startup);
+        tokio::select! {
+            biased;
+            _ = &mut startup => panic!("maintenance ended early"),
+            _ = tokio::task::yield_now() => {}
+        }
+        let install = tokio::time::timeout(Duration::from_secs(1), tls::until_stopped(async {}));
+        assert_eq!(install.await.unwrap(), Some(()));
+        assert_eq!(handle_disable(&state).status(), 409);
+    }
+    let reply = handle_apply(&state, json!({"mode":"off"})).await;
+    assert_eq!(reply.status(), 200);
+    let saved = crate::storage::load_settings(dir.path()).unwrap();
+    assert_eq!(saved["https"]["mode"], "off");
+    assert_eq!(saved["https"]["active"], false);
+    assert_eq!(saved["https"]["port"], 8443);
+}

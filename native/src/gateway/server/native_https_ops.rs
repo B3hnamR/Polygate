@@ -577,7 +577,7 @@ async fn apply(
         }
         Some("off") => {
             job_finish("", "");
-            return handle_disable(state);
+            return disable_locked(state);
         }
         _ => (400, json!({"error":"invalid_https_mode"})),
     };
@@ -595,6 +595,10 @@ pub fn handle_disable(state: &StandaloneState) -> Response {
             json!({"ok":false,"error":"HTTPS change already running."}),
         );
     };
+    disable_locked(state)
+}
+
+fn disable_locked(state: &StandaloneState) -> Response {
     let res = crate::storage::update_settings(&state.backend.state_dir, |settings| {
         let root = settings.as_object_mut().ok_or("corrupt_settings")?;
         let slot = root.entry("https").or_insert_with(|| json!({}));
@@ -667,18 +671,21 @@ fn managed_renewal_due(root: &std::path::Path, tls: &Value, now: u64) -> bool {
 }
 
 async fn maintenance(client: reqwest::Client, state_dir: PathBuf) {
-    let _ = super::native_tls_server::until_stopped(async {
+    // All paths take ISSUANCE before the TLS installation lock.
+    {
         let _guard = ISSUANCE.lock().await;
-        super::native_tls_server::reload_registered(&state_dir).await
-    }).await;
+        let _ = super::native_tls_server::until_stopped(
+            super::native_tls_server::reload_registered(&state_dir),
+        ).await;
+    }
     tokio::time::sleep(FIRST_CHECK).await;
     let mut timer = tokio::time::interval(CHECK_INTERVAL);
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         timer.tick().await;
+        let Ok(_guard) = ISSUANCE.try_lock() else { continue };
         let _ = super::native_tls_server::until_stopped(async {
-            if let Ok(_guard) = ISSUANCE.try_lock()
-                && let Some(s) = crate::storage::load_settings(&state_dir)
+            if let Some(s) = crate::storage::load_settings(&state_dir)
                 && managed_renewal_due(&state_dir, &s["https"], now_ms())
             {
                 let current = &s["https"];
