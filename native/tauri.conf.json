@@ -1,7 +1,7 @@
 {
- "productName":"PolyGate v2",
+ "productName":"Polygate",
  "version":"2.0.0",
- "identifier":"dev.polygate.v2",
+ "identifier":"dev.polygate.desktop",
  "app":{"windows":[],"security":{"capabilities":[{"identifier":"dashboard","windows":["main"],"remote":{"urls":["http://127.0.0.1:14317/*","http://127.0.0.1:14318/*"]},"permissions":["allow-desktop"]}]}},
  "bundle":{"active":false,"icon":["../assets/icon.ico","../assets/icon.png"]}
 }

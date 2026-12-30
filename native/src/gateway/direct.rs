@@ -117,7 +117,7 @@ pub(super) fn try_handle(
             StatusCode::OK,
             json!({
                 "version": env!("CARGO_PKG_VERSION"),
-                "label": "v2-Rust",
+                "label": concat!("v",env!("CARGO_PKG_VERSION")),
             }),
         ));
     }

@@ -31,7 +31,7 @@ $expected=Get-Content (Join-Path $wireDir 'sha256.txt') | Where-Object { $_ -mat
 if (!$expected) { throw 'Missing Surfshark checksum' }
 Copy-Item -LiteralPath (Join-Path 'resources/surfshark' $wire) -Destination $wireDir
 if ((Get-FileHash (Join-Path $wireDir $wire)).Hash -ne $expected.Substring(0,64)) { throw 'Unexpected wireproxy build' }
-$exe=Join-Path $output 'PolyGate-v2.exe'
+$exe=Join-Path $output 'Polygate.exe'
 Copy-Item -LiteralPath native/target/release/polygate-v2.exe -Destination $exe
 $test=Start-Process -FilePath $exe -ArgumentList '--smoke' -WorkingDirectory $env:TEMP -Wait -PassThru -WindowStyle Hidden
 if ($test.ExitCode -ne 0){throw "Preview smoke failed ($($test.ExitCode))"}

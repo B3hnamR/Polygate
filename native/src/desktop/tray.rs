@@ -33,7 +33,7 @@ pub fn install(app: &tauri::App, token: String) -> tauri::Result<()> {
         ],
     )?;
     let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(1);
-    let tray=TrayIconBuilder::new().icon(app.default_window_icon().unwrap().clone()).tooltip("PolyGate v2").menu(&menu)
+    let tray=TrayIconBuilder::new().icon(app.default_window_icon().unwrap().clone()).tooltip("Polygate").menu(&menu)
  .on_menu_event(move|app,event|match event.id.as_ref(){
   "show"=>show(app),
   "toggle"=>{let _=tx.try_send(());},
@@ -69,7 +69,7 @@ pub fn install(app: &tauri::App, token: String) -> tauri::Result<()> {
             let snapshot = (health, enabled, mini);
             if previous != Some(snapshot) {
                 let _ = status.set_text(format!("Gateway · {health}"));
-                let _ = tray.set_tooltip(Some(format!("PolyGate v2 · {health} · {ADDRESS}")));
+                let _ = tray.set_tooltip(Some(format!("Polygate · {health} · {ADDRESS}")));
                 let _ = toggle.set_text(if enabled == Some(false) {
                     "Resume gateway"
                 } else {

@@ -87,7 +87,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 .map_err(|e| {
                     if !smoke {
                         rfd::MessageDialog::new()
-                            .set_title("PolyGate v2 could not start")
+                            .set_title("Polygate could not start")
                             .set_level(rfd::MessageLevel::Error)
                             .set_description(format!("{e}\n\nProfile: {}", profile.display()))
                             .show();

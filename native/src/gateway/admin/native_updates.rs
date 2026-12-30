@@ -30,7 +30,7 @@ fn report(data: &Value, now: u64) -> Value {
     );
     json!({"currentVersion":CURRENT,"latestVersion":latest.unwrap_or_default(),"available":available,"releaseUrl":link,"checkedAt":now,
  "status":if latest.is_none(){"error"}else if available{"available"}else{"current"},
- "error":if latest.is_none(){"Could not verify a published stable release."}else{""},"kind":"manual","canInstall":false,"label":"v2-Rust"})
+ "error":if latest.is_none(){"Could not verify a published stable release."}else{""},"kind":"manual","canInstall":false,"label":concat!("v",env!("CARGO_PKG_VERSION"))})
 }
 #[cfg(not(test))]
 async fn fetch() -> Option<Value> {

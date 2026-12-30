@@ -76,7 +76,7 @@ pub async fn try_handle(
     match (method, path) {
         (&Method::GET, "/admin/version") => Some(ok_json(json!({
             "version": env!("CARGO_PKG_VERSION"),
-            "label": "v2-Rust",
+            "label": concat!("v",env!("CARGO_PKG_VERSION")),
         }))),
         (&Method::GET, "/admin/providers")
         | (&Method::GET, "/admin/routes")
@@ -438,7 +438,7 @@ pub async fn try_handle(
                 "notices": unread_notices,
                 "server": { "platform": platform, "mode": super::DASHBOARD_MODE },
                 "version": env!("CARGO_PKG_VERSION"),
-                "label": "v2-Rust",
+                "label": concat!("v",env!("CARGO_PKG_VERSION")),
                 "runtime": "native-rust",
                 "routeInfo": Value::Object(route_info),
                 "backup": backup_routes,
