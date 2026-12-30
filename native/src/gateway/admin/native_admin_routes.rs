@@ -102,6 +102,7 @@ pub async fn try_handle(
             let mut public = admin_read::public_settings(&raw);
             if let Some(obj) = public.as_object_mut() {
 
+                obj.entry("enabled").or_insert(json!(true));
                 obj.entry("providers").or_insert(json!([]));
                 obj.entry("routes").or_insert(json!([]));
                 obj.entry("keys").or_insert(json!([]));

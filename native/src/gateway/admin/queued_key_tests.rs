@@ -175,6 +175,14 @@ fn legacy_concurrency_defaults_migrate_once_and_keep_explicit_choices() {
 async fn dashboard_defaults_match_admission_and_inference_without_overriding_saved_values() {
     let f = fixture().await;
     for (saved, concurrency, cooldowns) in [(false, 0, false), (true, 8, true)] {
+        crate::storage::update_settings(&f.state_dir, |s| {
+            if saved {
+                s["enabled"] = json!(false);
+            } else {
+                s.as_object_mut().unwrap().remove("enabled");
+            }
+            Ok::<_, ()>(())
+        }).unwrap().unwrap();
         if saved {
             crate::storage::update_settings(&f.state_dir, |s| {
                 s["maxConcurrent"] = json!(concurrency);
@@ -196,6 +204,7 @@ async fn dashboard_defaults_match_admission_and_inference_without_overriding_sav
             .json::<Value>()
             .await
             .unwrap();
+        assert_eq!(state["settings"]["enabled"], !saved);
         assert_eq!(state["settings"]["maxConcurrent"], concurrency);
         assert_eq!(state["settings"]["cooldowns"], cooldowns);
     }
