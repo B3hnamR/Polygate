@@ -125,6 +125,7 @@ fn default_priority() -> i64 {
 #[derive(Default)]
 pub struct ModelRegistry {
     pub(super) refreshes: super::catalog_generation::Refreshes,
+    preferences: preferences::Store,
     catalog_errors: RwLock<BTreeMap<String,String>>,
     models: RwLock<BTreeMap<String, ModelRecord>>,
 }
@@ -249,7 +250,7 @@ impl ModelRegistry {
         guard.insert(record.id.clone(), record);
     }
 
-    pub fn apply_preferences(&self, settings: &serde_json::Value) {
+    fn publish_preferences(&self, settings: &serde_json::Value) {
         if let Some(prefs) = settings["modelPreferences"].as_object()
             && let Ok(mut guard) = self.models.write()
         {
@@ -588,3 +589,6 @@ mod tests {
 #[cfg(test)]
 #[path = "registry_health_tests.rs"]
 mod registry_health_tests;
+
+#[path = "model_preferences.rs"]
+mod preferences;

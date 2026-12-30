@@ -79,7 +79,7 @@ pub fn build_native_router(
         account_store::sync_into_pool(&settings, "deepai", &providers.deepai.pool);
         account_store::sync_into_pool(&settings, "freebuff", &providers.freebuff.pool);
     }
-    let models = Arc::new(ModelRegistry::default());
+    let models = Arc::new(ModelRegistry::with_preferences(&backend.state_dir));
     // Hydrate cached OpenCode Free models immediately without blocking startup on network I/O.
     let snap = providers.opencode.snapshot();
     for id in providers.opencode.active_free_models() {
