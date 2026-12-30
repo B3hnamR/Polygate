@@ -10,6 +10,8 @@ path = "src/vault_bridge.rs"
 
 [features]
 default = ["desktop"]
+# Explicit Windows distribution opt-in. Local previews stay isolated.
+production-profile = ["desktop"]
 desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-single-instance", "dep:rfd"]
 
 [build-dependencies]

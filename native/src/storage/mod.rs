@@ -7,6 +7,8 @@ pub(crate) mod models;
 #[cfg(test)]
 mod provider_path_tests;
 mod provider_paths;
+#[cfg(any(test, all(windows, feature = "desktop", feature = "production-profile")))]
+pub(crate) mod upgrade;
 mod vault;
 mod retired;
 #[cfg(test)]
