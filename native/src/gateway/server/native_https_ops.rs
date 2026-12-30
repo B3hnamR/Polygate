@@ -587,6 +587,20 @@ async fn apply(
         }
         _ => (400, json!({"error":"invalid_https_mode"})),
     };
+    // Do not copy CA responses, URLs or certificate material into notices.
+    if code == 502 && revision == super::native_tls_server::revision()
+        && crate::storage::load_settings(&state_dir).as_ref().and_then(|v| v.get("https")) == prev_https.as_ref()
+    {
+        super::native_notifications::record_notice(
+            &state_dir,
+            "HTTPS certificate request failed",
+            "Check the HTTPS settings and challenge port before trying again.",
+            "warning",
+            "https-issuance",
+            60_000,
+            now_ms(),
+        );
+    }
     job_finish(doc["error"].as_str().unwrap_or(""), "");
     super::direct::json_response(
         StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY),
