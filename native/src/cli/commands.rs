@@ -207,7 +207,15 @@ fn doctor_report(ready: Value, tls: &Value) -> Result<Value> {
         return Err("Gateway or configured HTTPS listener is not ready".into());
     }
     if tls["mode"] != "off" {
-        if tls["daysLeft"].as_u64().is_none_or(|days| days <= 5) {
+        // The dashboard rounds days down. Check the actual validity boundary.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis() as u64;
+        let expiring = match tls.get("expiresAt") {
+            Some(expiry) => expiry.as_u64().is_none_or(|ms| ms <= now + 5 * 86_400_000),
+            None => tls["daysLeft"].as_u64().is_none_or(|days| days <= 5),
+        };
+        if expiring {
             return Err(
                 "Check the HTTPS certificate. Its expiry is unknown or within five days.".into(),
             );
@@ -301,6 +309,12 @@ mod tests {
         assert!(doctor_report(ready.clone(), &tls).is_ok());
         tls["daysLeft"] = json!(5);
         assert!(doctor_report(ready.clone(), &tls).is_err());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        tls["expiresAt"] = json!(now + 5 * 86_400_000);
+        assert!(doctor_report(ready.clone(), &tls).is_err());
+        tls["expiresAt"] = json!(now + 5 * 86_400_000 + 3_600_000);
+        assert!(doctor_report(ready.clone(), &tls).is_ok());
         tls["daysLeft"] = json!(6);
         tls["redirect"] = json!(true);
         assert!(doctor_report(ready.clone(), &tls).is_err());

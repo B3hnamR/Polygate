@@ -387,7 +387,7 @@ pub(super) fn status_at(state: &StandaloneState, prefix: &str) -> Response {
     let ip = raw.get("ip").and_then(Value::as_str).unwrap_or("");
     let port = raw.get("port").and_then(Value::as_u64).unwrap_or(443);
     let http_port = raw.get("httpPort").and_then(Value::as_u64).unwrap_or(80);
-    let redirect = raw.get("redirect").and_then(Value::as_bool).unwrap_or(true);
+    let redirect = raw.get("redirect").and_then(Value::as_bool).unwrap_or(mode == "off");
     let staging = raw.get("staging").and_then(Value::as_bool).unwrap_or(false);
     let host = if !domain.is_empty() { domain } else { ip };
     let url = if mode != "off" && !host.is_empty() {

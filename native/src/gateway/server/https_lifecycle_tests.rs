@@ -140,6 +140,9 @@ async fn startup_waits_outside_installation_and_apply_off_takes_one_lock() {
     let mut saved = crate::storage::load_settings(dir.path()).unwrap();
     saved["https"] = json!({"mode":"custom","active":true,"port":8443});
     crate::storage::save_settings(dir.path(), saved).unwrap();
+    let bytes = axum::body::to_bytes(handle_status(&state).into_body(), 65536).await.unwrap();
+    let report: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(report["redirect"], false);
     {
         let _busy = ISSUANCE.lock().await;
         let startup = maintenance(reqwest::Client::new(), dir.path().to_owned());
