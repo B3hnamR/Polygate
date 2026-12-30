@@ -11,6 +11,24 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
+#[path = "mcp_session.rs"]
+mod session;
+
+fn with_headers(mut req: reqwest::RequestBuilder, headers: &BTreeMap<String, String>) -> reqwest::RequestBuilder {
+    for (k,v) in headers {
+        if !k.trim().is_empty() && v != "••••••••" && !k.eq_ignore_ascii_case("mcp-session-id") {
+            req=req.header(k.as_str(),v.as_str());
+        }
+    }
+    req
+}
+
+async fn read_response(resp: reqwest::Response, id: &Value) -> Result<Value,String> {
+    let sse = resp.headers().get("content-type").and_then(|v|v.to_str().ok())
+        .is_some_and(|s|s.to_ascii_lowercase().contains("text/event-stream"));
+    super::mcp_reply::read(resp.bytes_stream(), sse, id).await
+}
+
 async fn send_http_once(
     client: &reqwest::Client,
     url: &str,
@@ -24,11 +42,7 @@ async fn send_http_once(
         .timeout(timeout)
         .header("accept", "application/json, text/event-stream")
         .header("content-type", "application/json");
-    for (k, v) in headers {
-        if !k.trim().is_empty() && v != "••••••••" {
-            req = req.header(k.as_str(), v.as_str());
-        }
-    }
+    req = with_headers(req, headers);
     if let Some(sid) = session_id.filter(|s| !s.is_empty()) {
         req = req.header("mcp-session-id", sid);
     }
@@ -44,13 +58,7 @@ async fn send_http_once(
     if !resp.status().is_success() {
         return Err(format!("MCP HTTP {}", resp.status().as_u16()));
     }
-    let ct = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let doc = super::mcp_reply::read(resp.bytes_stream(), ct.contains("text/event-stream"), &payload["id"]).await?;
+    let doc = read_response(resp, &payload["id"]).await?;
     Ok(Some((next_sid, doc)))
 }
 
@@ -96,7 +104,7 @@ pub(super) async fn checked_rpc(
     let timeout = Duration::from_secs(timeout_sec.clamp(5, 600));
     let mut retry = false;
     let doc = loop {
-        let mut sid: Option<String> = None;
+        let mut negotiated = None;
         let mut server_info = None;
         if method != "initialize" {
             let init_payload = json!({
@@ -109,17 +117,17 @@ pub(super) async fn checked_rpc(
                     "clientInfo": { "name": "polygate", "version": env!("CARGO_PKG_VERSION") }
                 }
             });
-            if let Ok(Some((init_sid, init_doc))) =
-                send_http_once(client, url, headers, timeout, None, &init_payload).await
-                && init_doc.get("error").is_none()
+            if let Some((session, init_doc)) =
+                session::initialize(client, url, headers, timeout, init_payload).await
             {
                 server_info = self::server_info(&init_doc);
-                sid = init_sid.filter(|s| !s.trim().is_empty());
+                negotiated = session;
             }
-            if retry && sid.is_none() {
+            if retry && negotiated.is_none() {
                 return Err("MCP session could not be renewed".to_owned());
             }
         }
+        let sid = negotiated.as_ref().map(|s|s.id.as_str());
         recheck()?;
         let payload = json!({
             "jsonrpc": "2.0",
@@ -127,17 +135,18 @@ pub(super) async fn checked_rpc(
             "method": method,
             "params": params,
         });
-        match send_http_once(client, url, headers, timeout, sid.as_deref(), &payload).await {
+        match send_http_once(client, url, headers, timeout, sid, &payload).await {
             // Only a missing negotiated session authorizes a single reinitialization.
             // Never repeat a tool call on transport errors or an application refusal.
             Ok(None) if !retry => {
+                if let Some(session) = &mut negotiated {session.expired();}
                 recheck()?;
                 retry = true;
             }
             Err(err) => return Err(err),
             Ok(None) => return Err("MCP session expired again".into()),
             Ok(Some((_, doc))) if method == "tools/list" => {
-                let mut listing = pages::collect(client, url, headers, timeout, sid.as_deref(), doc, recheck).await?;
+                let mut listing = pages::collect(client, url, headers, timeout, sid, doc, recheck).await?;
                 if let Some(info) = server_info {
                     listing["serverInfo"] = info;
                 }
