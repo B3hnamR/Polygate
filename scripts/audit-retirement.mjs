@@ -647,6 +647,7 @@ tested('ported','dashboard_mcp_probe_is_unsaved_and_calls_use_the_saved_entry','
 tested('ported','dashboard_mcp_access_changes_take_effect_without_resetting_server','mcp:89')
 tested('ported','messages_preserve_remote_vision_tool_arrays_and_empty_results','qwenwork:122')
 tested('ported','dashboard_account_metrics_match_windows_and_persisted_usage_labels','zai-metrics:17')
+tested('ported',['refused_online_password_reset_never_publishes_offline_files','offline_password_reset_uses_private_file_and_keeps_unrelated_settings'],'backend-state-regressions:107')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
