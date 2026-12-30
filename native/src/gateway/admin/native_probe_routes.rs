@@ -78,8 +78,8 @@ async fn probe_single_model(
         super::native_route_test::probe_model(state, exit, model, provider, now).await;
     let ms = start.elapsed().as_millis() as u64;
     let ok = chat == "ok";
-    state.models.record_probe(
-        &model.id,
+    state.models.record_current_probe(
+        model,
         status,
         ms,
         ok,

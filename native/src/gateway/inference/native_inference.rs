@@ -119,6 +119,7 @@ struct Attempt {
     state: StandaloneState,
     id: String,
     model: String,
+    revision: u64,
     provider: String,
     protocol: &'static str,
     key: String,
@@ -145,7 +146,7 @@ impl Attempt {
         match ending {
             Ending::Complete => {
                 if let Some((upstream, next)) = &self.learned_output {
-                    self.state.models.learn_output(&self.model, upstream, *next);
+                    self.state.models.learn_current_output(&self.model, self.revision, upstream, *next);
                 }
                 self.record(200, "", usage);
             }
@@ -169,8 +170,8 @@ impl Attempt {
         if !neutral && !skip_model_cooldown {
             let (models, id) = (&self.state.models, &self.model);
             let note = (!ok).then(|| error.to_owned());
-            models.record_probe(id, status, ms, ok, note, self.began);
-            models.record_outcome(id, status, false, self.cooldowns, self.first_pause_ms, self.retry_after as f64 * 1000., now_ms());
+            models.record_attempt(id, self.revision, status, ms, note, self.began,
+                self.cooldowns, self.first_pause_ms, self.retry_after as f64 * 1000., now_ms());
         }
         self.log.lock().unwrap_or_else(|e|e.into_inner()).record(RequestRecord {
             id: self.id,
@@ -554,6 +555,7 @@ pub(super) async fn handle(
                 state: state.clone(),
                 id: uuid::Uuid::new_v4().simple().to_string(),
                 model: model.id.clone(),
+                revision: model.revision,
                 provider: model.provider_id.clone(),
                 protocol: protocol.label,
                 account_id:String::new(),

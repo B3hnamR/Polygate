@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::RwLock;
 
+fn next_revision() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ModelState {
@@ -18,6 +24,9 @@ pub enum ModelState {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelRecord {
+    /// A snapshot may update only the catalog entry it selected.
+    #[serde(skip)]
+    pub revision: u64,
     pub id: String,
     pub provider_id: String,
     pub upstream_id: String,
@@ -201,6 +210,7 @@ impl ModelRegistry {
                 && m.checked_at.saturating_add(7 * 86_400_000) > now;
             if authoritative && !recent {
                 m.state = ModelState::Unavailable;
+                m.revision = next_revision();
                 m.error = Some(ABSENT.into());
             }
             true
@@ -209,6 +219,7 @@ impl ModelRegistry {
     }
 
     fn merge(guard: &mut BTreeMap<String, ModelRecord>, mut record: ModelRecord) {
+        record.revision = next_revision();
         record.score = coding_score(&record.id);
         record.state = ModelState::Unchecked;
         if let Some(old) = guard.get(&record.id) {
@@ -256,6 +267,7 @@ impl ModelRegistry {
     }
 
     pub fn upsert(&self, mut record: ModelRecord) {
+        record.revision = next_revision();
         if record.score == 0 {
             record.score = coding_score(&record.id);
         }
@@ -334,6 +346,11 @@ impl ModelRegistry {
         let Some(m) = guard.get_mut(id) else {
             return;
         };
+        Self::apply_outcome(m, status, quota, cooldowns, first_pause_ms, retry_after_ms, now_ms);
+    }
+
+    fn apply_outcome(m: &mut ModelRecord, status: u16, quota: bool, cooldowns: bool,
+        first_pause_ms: u64, retry_after_ms: f64, now_ms: u64) {
         let limited = status == 429 || quota;
         let transient = status == 403 || status >= 500;
         if status < 400 {
@@ -371,6 +388,7 @@ impl ModelRegistry {
         for m in guard.values_mut() {
             if m.provider_id == provider_id && m.state != ModelState::Unavailable {
                 m.state = ModelState::Cooldown;
+                m.revision = next_revision();
                 m.cooldown_until = until_ms;
                 m.error = Some(truncated.clone());
                 count += 1;
@@ -386,6 +404,7 @@ impl ModelRegistry {
         let mut count = 0;
         for m in guard.values_mut() {
             if m.state == ModelState::Cooldown || m.cooldown_until > 0.0 {
+                m.revision = next_revision();
                 m.state = ModelState::Available;
                 m.cooldown_until = 0.0;
                 m.fail_count = 0;
@@ -397,9 +416,17 @@ impl ModelRegistry {
     }
 
     // A concurrent refresh may have deleted the model or lowered its ceiling.
+    #[cfg(test)]
     pub(super) fn learn_output(&self, id: &str, upstream: &str, limit: u64) {
+        if let Some(row) = self.get(id) {
+            self.learn_current_output(id, row.revision, upstream, limit);
+        }
+    }
+
+    pub(super) fn learn_current_output(&self, id: &str, revision: u64, upstream: &str, limit: u64) {
         if let Ok(mut guard) = self.models.write()
             && let Some(m) = guard.get_mut(id)
+            && m.revision == revision
             && m.upstream_id == upstream
             && limit > 0
         {
@@ -423,9 +450,24 @@ impl ModelRegistry {
         true
     }
 
-    pub fn record_probe(
+    // Apply the diagnostic and cooldown under one lock, so concurrent
+    // completions cannot leave a success paired with a failure's status.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_attempt(&self, id: &str, revision: u64, status: u16,
+        latency_ms: u64, note: Option<String>, began: u64, cooldowns: bool,
+        first_pause_ms: u64, retry_after_ms: f64, now: u64) {
+        if let Ok(mut rows) = self.models.write()
+            && let Some(m) = rows.get_mut(id)
+            && m.revision == revision
+        {
+            Self::apply_probe(m, status, latency_ms, status < 400, note, began);
+            Self::apply_outcome(m, status, false, cooldowns, first_pause_ms, retry_after_ms, now);
+        }
+    }
+
+    pub fn record_current_probe(
         &self,
-        id: &str,
+        row: &ModelRecord,
         status: u16,
         latency_ms: u64,
         ok: bool,
@@ -435,9 +477,14 @@ impl ModelRegistry {
         let Ok(mut guard) = self.models.write() else {
             return;
         };
-        let Some(m) = guard.get_mut(id) else {
+        let Some(m) = guard.get_mut(&row.id).filter(|m| m.revision == row.revision) else {
             return;
         };
+        m.revision = next_revision();
+        Self::apply_probe(m, status, latency_ms, ok, err, now_ms);
+    }
+
+    fn apply_probe(m: &mut ModelRecord, status: u16, latency_ms: u64, ok: bool, err: Option<String>, now_ms: u64) {
         m.checked_at = now_ms;
         m.last_status = status;
         if ok {
@@ -533,3 +580,7 @@ mod tests {
         assert_eq!(reg.get("kilo/a").unwrap().state, ModelState::Available);
     }
 }
+
+#[cfg(test)]
+#[path = "registry_health_tests.rs"]
+mod registry_health_tests;

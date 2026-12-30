@@ -553,11 +553,12 @@ fn bulk_deletion_invalidates_pending_checks_and_allows_new_discovery() {
         ..Default::default()
     };
     models.upsert(row.clone());
+    let pending = models.get(&row.id).unwrap();
     let old = models.refreshes.begin("removed");
     assert_eq!(models.remove_provider("removed"), 1);
     let insert = || Ok(models.replace_catalog("removed", vec![row.clone()]));
     assert_eq!(old.publish(insert).unwrap(), 0);
-    models.record_probe(&row.id, 200, 1, true, None, 2);
+    models.record_current_probe(&pending, 200, 1, true, None, 2);
     assert!(models.get(&row.id).is_none());
     let fresh = models.refreshes.begin("removed");
     assert_eq!(fresh.publish(insert).unwrap(), 1);
