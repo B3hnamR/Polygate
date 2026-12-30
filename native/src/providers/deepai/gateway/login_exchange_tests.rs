@@ -91,3 +91,67 @@ async fn deepai_manual_exchange_retries_transient_errors_only_and_is_single_use(
     assert_eq!(machine_fingerprint("ABC-123").len(), 64);
     task.abort();
 }
+
+#[tokio::test]
+async fn deepai_pasted_callback_url_checks_state_and_rejects_reuse() {
+    let f = crate::gateway::native_protocol_tests::fixture().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/deepai_code/desktop_auth/exchange/v2/",
+        axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+            assert_eq!(body["code"], "paste+123");
+            axum::Json(json!({"api_key":"fixture-pasted","username":"pasted_user","is_pro":true}))
+        }),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, app).await });
+    crate::storage::update_settings(&f.state_dir, |s| {
+        s["deepai"] = json!({"origin":origin,"accounts":[],"routeId":"direct"});
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    let post = |path: &str, payload: Value| {
+        f.client
+            .post(format!("{}/admin/deepai/login/{path}", f.base))
+            .bearer_auth("synthetic")
+            .json(&payload)
+            .send()
+    };
+    let session: Value = post("start", json!({}))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let state = session["authUrl"]
+        .as_str()
+        .unwrap()
+        .split("state=")
+        .nth(1)
+        .unwrap();
+    let paste = |nonce: &str| {
+        post(
+            "callback",
+            json!({"url":format!("http://127.0.0.1:49999/auth-callback?code=paste%2B123&state={nonce}")}),
+        )
+    };
+    assert_eq!(
+        paste("wrong").await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let status: Value = paste(state)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status["status"], "succeeded");
+    assert_eq!(status["account"]["name"], "pasted_user");
+    assert_eq!(paste(state).await.unwrap().status(), StatusCode::CONFLICT);
+    task.abort();
+}
