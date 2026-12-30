@@ -11,6 +11,11 @@ const metadata = JSON.parse(execFileSync('cargo', [
 ], { cwd, encoding: 'utf8' }))
 const pkg = metadata.packages.find(p => p.name === 'polygate-v2')
 assert.ok(pkg)
+const json = path => JSON.parse(readFileSync(new URL('../' + path, import.meta.url), 'utf8'))
+const lock = json('package-lock.json')
+for (const manifest of [json('package.json'), json('native/tauri.conf.json'), lock, lock.packages['']]) {
+  assert.equal(manifest.version, pkg.version, 'Desktop, Rust and npm versions must match')
+}
 assert.ok(!('legacy-worker' in pkg.features))
 assert.ok(pkg.targets.some(t => t.name === 'polygate-v2' && t.kind.includes('bin')))
 assert.ok(pkg.targets.some(t => t.name === 'native_contracts' && t.kind.includes('test')))

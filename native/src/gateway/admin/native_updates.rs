@@ -79,6 +79,9 @@ pub async fn check(force: bool) -> Value {
 fn accepts_only_published_stable_tags() {
     let mut data = json!({"tag_name":"v20.0.10","draft":false,"prerelease":false});
     assert_eq!(report(&data, 1)["available"], true);
+    let base = CURRENT.split_once('-').map_or(CURRENT, |(base, _)| base);
+    data["tag_name"] = json!(format!("v{base}"));
+    assert_eq!(report(&data, 1)["available"], CURRENT.contains('-'));
     data["tag_name"] = json!("v0.9.9");
     assert_eq!(report(&data, 1)["available"], false);
     for tag in ["v2.0.0-beta.3", "v02.1.1", "v2.1", "v1.2.3/extra"] {

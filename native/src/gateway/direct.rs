@@ -279,6 +279,6 @@ mod tests {
         let data: serde_json::Value = serde_json::from_slice(&raw).unwrap();
         assert_eq!(data["ok"], true);
         assert_eq!(data["app"], "Polygate");
-        assert_eq!(data["version"], "2.0.0");
+        assert_eq!(data["version"], env!("CARGO_PKG_VERSION"));
     }
 }
