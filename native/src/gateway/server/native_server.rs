@@ -92,6 +92,31 @@ fn json_with_cookie(status: StatusCode, body: Value, cookie: String) -> Response
     resp
 }
 
+// Only the real TLS accept loop sets this attribute. Never trust a forwarded
+// scheme, and never modify an upstream provider's unrelated cookies.
+fn secure_dashboard_cookie(response: &mut Response) {
+    let axum::http::header::Entry::Occupied(mut cookies) =
+        response.headers_mut().entry(header::SET_COOKIE)
+    else {
+        return;
+    };
+    for header in cookies.iter_mut() {
+        let Ok(raw) = header.to_str() else { continue };
+        if raw
+            .split_once('=')
+            .is_some_and(|(key, _)| key == dashboard_auth::SESSION_COOKIE)
+            && !raw
+                .split(';')
+                .skip(1)
+                .any(|s| s.trim().eq_ignore_ascii_case("secure"))
+            && let Ok(mut secured) = HeaderValue::from_str(&format!("{raw}; Secure"))
+        {
+            secured.set_sensitive(true);
+            *header = secured;
+        }
+    }
+}
+
 pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Response {
     let prefix = super::dashboard_path::configured();
     #[cfg(test)]
@@ -101,7 +126,9 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
         let p = target.path.as_str();
         p.starts_with("/v1/") || p == "/mcp" || p.starts_with("/mcp/")
     };
-    let writing = target.path.starts_with("/admin/") && req.method() != Method::GET;
+    let dashboard = target.path.starts_with("/admin/");
+    let secure = dashboard && req.extensions().get::<super::native_tls_server::TlsConnection>().is_some();
+    let writing = dashboard && req.method() != Method::GET;
     // Keep the large route future out of both the Axum handler and task-local
     // guard frames. Debug builds otherwise exhaust a worker stack during probes.
     let ip = super::client_address::address(&req);
@@ -113,6 +140,7 @@ pub async fn dispatch(State(state): State<StandaloneState>, req: Request) -> Res
         .then(|| state.events.clone());
     let task = super::client_address::scope(ip, manager, Box::pin(dispatch_inner(state, req, target)));
     let mut resp = if writing { crate::storage::guard_admin(task).await } else { task.await };
+    if secure { secure_dashboard_cookie(&mut resp); }
     let status = resp.status().as_u16();
     if let Some((events, path)) = audit {
         events.record_admin(&path, status);

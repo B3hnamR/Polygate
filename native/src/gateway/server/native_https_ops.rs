@@ -634,7 +634,7 @@ fn disable_locked(state: &StandaloneState) -> Response {
     match res {
         Ok(Ok(())) => {
             super::native_tls_server::stop();
-            super::direct::json_response(StatusCode::OK, json!({ "ok": true, "httpUrl": http_url }))
+            super::direct::json_response(StatusCode::OK, json!({ "ok": true, "mode":"off", "httpUrl": http_url }))
         }
         Ok(Err(e)) => super::direct::json_response(StatusCode::BAD_REQUEST, json!({ "error": e })),
         Err(_) => {

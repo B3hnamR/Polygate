@@ -598,3 +598,113 @@ async fn stopped_install_ignores_late_bind_success_and_failure() {
     }
     tls::shutdown();
 }
+
+#[tokio::test]
+async fn dashboard_custom_tls_roundtrip_sets_secure_sessions_and_restores_http() {
+    use super::{native_protocol_tests::fixture, native_server, native_tls_server as tls};
+    use serde_json::Value;
+    let _guard = tls::TEST_RUNTIME.lock().await;
+    let f = fixture().await;
+    tls::register_router(native_server::router(f.state.clone()));
+    let (cert, key) = generate_self_signed_p256_pem();
+    let port = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let apply = |body: Value| {
+        f.client
+            .post(format!("{}/admin/https/apply", f.base))
+            .bearer_auth("synthetic")
+            .json(&body)
+            .send()
+    };
+    let mut config = json!({"mode":"custom","certPem":cert,"keyPem":"invalid","domain":"localhost","bindHost":"127.0.0.1","redirect":false,"hsts":true,"port":port});
+    assert_eq!(apply(config.clone()).await.unwrap().status(), 400);
+    config["keyPem"] = json!(key);
+    assert_eq!(apply(config).await.unwrap().status(), 200);
+    let secure = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .no_proxy()
+        .http1_only()
+        .build()
+        .unwrap();
+    let base = format!("https://127.0.0.1:{port}");
+    for path in ["/healthz", "/admin/state", "/admin/https"] {
+        let reply = secure
+            .get(format!("{base}{path}"))
+            .bearer_auth("synthetic")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 200, "{path}");
+        if path == "/admin/https" {
+            let doc = reply.json::<Value>().await.unwrap();
+            assert_eq!(doc["active"], true);
+            assert_eq!(doc["mode"], "custom");
+            assert_eq!(doc["job"]["running"], false);
+            assert_eq!(doc["job"]["error"], "");
+            assert!(doc["url"].as_str().unwrap().contains(&format!(":{port}")));
+        }
+    }
+    for path in ["/admin/session", "/admin/logout"] {
+        let reply = secure
+            .post(format!("{base}{path}"))
+            .bearer_auth("synthetic")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), 200, "{path}");
+        assert!(
+            reply.headers()["set-cookie"]
+                .to_str()
+                .unwrap()
+                .contains("; Secure")
+        );
+        assert!(
+            reply.headers()["strict-transport-security"]
+                .to_str()
+                .unwrap()
+                .contains("max-age=")
+        );
+    }
+    let off = secure
+        .post(format!("{base}/admin/https/disable"))
+        .bearer_auth("synthetic")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(off["mode"], "off");
+    assert!(!runtime_status().0);
+    assert_eq!(
+        f.client
+            .get(format!("{}/healthz", f.base))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let plain = f
+        .client
+        .post(format!("{}/admin/session", f.base))
+        .header("x-forwarded-proto", "https")
+        .bearer_auth("synthetic")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        !plain.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .contains("; Secure")
+    );
+    tls::shutdown();
+}
