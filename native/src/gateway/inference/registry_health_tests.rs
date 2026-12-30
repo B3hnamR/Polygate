@@ -109,3 +109,38 @@ fn late_probe_cannot_clear_a_new_inference_cooldown() {
     assert_eq!(after.state, ModelState::Cooldown);
     assert_eq!(after.last_status, 429);
 }
+
+#[test]
+fn failed_refresh_and_delayed_generation_cannot_publish_retired_rows() {
+    let registry = ModelRegistry::default();
+    let replace = |records| registry.replace_catalog("test", records);
+    replace(vec![entry("a")]);
+    let first = registry.get("a").unwrap();
+    let stale = registry.refreshes.begin("test");
+    let failed = registry.refreshes.begin("test");
+    let result = failed.publish(|| Err("fetch failed".to_owned()));
+    assert_eq!(result.unwrap_err(), "fetch failed");
+    assert_eq!(registry.get("a").unwrap().revision, first.revision);
+    assert!(registry.get("b").is_none());
+    for rows in [vec![entry("a")], vec![entry("b")]] {
+        let current = registry.refreshes.begin("test");
+        assert_eq!(current.publish(|| Ok(replace(rows))).unwrap(), 1);
+    }
+    assert_eq!(
+        stale.publish(|| Ok(replace(vec![first.clone()]))).unwrap(),
+        0
+    );
+    registry.record_current_probe(&first, 200, 1, true, None, 500);
+    registry.learn_current_output("a", first.revision, "up", 64);
+    assert!(registry.get("a").is_none());
+    assert!(registry.get("b").is_some());
+    let mut fresh = entry("a");
+    fresh.priority = 10;
+    replace(vec![fresh]);
+    registry.record_current_probe(&first, 200, 1, true, None, 600);
+    registry.learn_current_output("a", first.revision, "up", 64);
+    let restored = registry.get("a").unwrap();
+    assert_ne!(restored.revision, first.revision);
+    assert_eq!(restored.state, ModelState::Unchecked);
+    assert_eq!((restored.priority, restored.learned_output), (10, 0));
+}
