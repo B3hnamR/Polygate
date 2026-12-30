@@ -435,3 +435,53 @@ async fn queued_probe_skips_a_new_cooldown_without_sending() {
         ModelState::Cooldown
     );
 }
+
+#[tokio::test]
+async fn dashboard_disconnect_releases_single_probe_and_preserves_detached_checks() {
+    use tokio::{io::AsyncWriteExt, net::TcpStream};
+    let (notify, started) = tokio::sync::oneshot::channel();
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let f = fixture_with_pause(Some((notify, wait))).await;
+    prepare(&f, "drop-single", &["text"]);
+    prepare(&f, "keep-batch", &["text"]);
+    let addr = f.base.strip_prefix("http://").unwrap();
+    let mut socket = TcpStream::connect(addr).await.unwrap();
+    let body = json!({"id":"drop-single/0"}).to_string();
+    let request = format!(
+        "POST /admin/probe HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer synthetic\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(request.as_bytes()).await.unwrap();
+    timeout(Duration::from_secs(5), started)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(f.state.keys.counts(), (1, 0));
+    let post = |path: &str, id: &str| {
+        f.client
+            .post(format!("{}{path}", f.base))
+            .bearer_auth("synthetic")
+            .json(&json!({"id":id}))
+            .send()
+    };
+    let accepted = post("/admin/probe/provider", "keep-batch").await.unwrap();
+    assert_eq!(accepted.status(), 200);
+    drop(accepted);
+    drop(socket);
+    timeout(Duration::from_secs(3), async {
+        while f.state.keys.counts() != (0, 0) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("abandoned probe held a request slot");
+    let _ = release.send(());
+    assert_eq!(finished("keep-batch").await["ok"], 1);
+    let row = || f.state.models.get("drop-single/0").unwrap();
+    assert_eq!(row().checked_at, 0);
+    let reply = post("/admin/probe", "drop-single/0").await.unwrap();
+    assert_eq!(reply.status(), 200);
+    assert_eq!(reply.json::<Value>().await.unwrap()["ok"], true);
+    assert_eq!(row().state, ModelState::Available);
+    assert_eq!(f.state.keys.counts(), (0, 0));
+}
