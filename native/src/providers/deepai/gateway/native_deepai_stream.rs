@@ -165,8 +165,7 @@ pub fn retry_after_ms(headers: &HeaderMap) -> u64 {
         .map_or(0, |s| s.saturating_mul(1000).min(30_000))
 }
 
-fn find_sse_boundary(text: &str) -> Option<(usize, usize)> {
-    let bytes = text.as_bytes();
+fn find_sse_boundary(bytes: &[u8]) -> Option<(usize, usize)> {
     let mut i = 0;
     while i + 1 < bytes.len() {
         if bytes[i] == b'\n' && bytes[i + 1] == b'\n' {
@@ -278,7 +277,7 @@ pub async fn inspect_and_stream(
 
     let mut stream = response.bytes_stream();
     let mut conv = is_responses.then(|| ResponsesStream::new(client_model, created));
-    let mut buf = String::new();
+    let mut buf = Vec::new();
     let mut initial_out = Vec::<u8>::new();
     let mut decided = false;
 
@@ -286,7 +285,7 @@ pub async fn inspect_and_stream(
         let next = stream.next().await;
         let eof = match next {
             Some(Ok(chunk)) => {
-                buf.push_str(&String::from_utf8_lossy(&chunk));
+                buf.extend_from_slice(&chunk);
                 false
             }
             Some(Err(e)) => {
@@ -295,7 +294,7 @@ pub async fn inspect_and_stream(
             None => true,
         };
         while let Some((idx, sep)) = find_sse_boundary(&buf) {
-            let block = buf[..idx].to_owned();
+            let block = String::from_utf8_lossy(&buf[..idx]).into_owned();
             buf = buf[idx + sep..].to_owned();
             let data = sse_data(&block);
             let trimmed = data.trim();
@@ -320,7 +319,13 @@ pub async fn inspect_and_stream(
                         continue;
                     }
                     encode_chunks(c.feed_event(&obj), &mut initial_out);
-                }
+                    if c.is_done() {
+                        initial_out.extend_from_slice(b"data: [DONE]\n\n");
+                        lease.finish_ok(now_ms);
+                        return Ok(Body::from(initial_out));
+                    }
+                    if initial_out.is_empty() { continue; }
+                } else { continue; }
             } else {
                 initial_out.extend_from_slice(format!("{block}\n\n").as_bytes());
             }
@@ -328,8 +333,11 @@ pub async fn inspect_and_stream(
             break;
         }
         if eof && !decided {
-            if !buf.trim().is_empty() {
-                let data = sse_data(&buf);
+            if buf.trim_ascii().is_empty() {
+                return Err(Box::new((502, "DeepAI returned no chat events.".into(), lease)));
+            }
+            {
+                let data = sse_data(&String::from_utf8_lossy(&buf));
                 if let Some(err_raw) = extract_inline_error(&data) {
                     return Err(Box::new((502, err_raw, lease)));
                 }
@@ -337,10 +345,13 @@ pub async fn inspect_and_stream(
                     if let Ok(obj) = serde_json::from_str::<Value>(data.trim()) {
                         encode_chunks(c.feed_event(&obj), &mut initial_out);
                     }
-                    encode_chunks(c.finish(), &mut initial_out);
+                    if !c.is_done() {
+                        lease.finish_fail(502, false, 0, now_ms);
+                        return Ok(Body::from(initial_out));
+                    }
                     initial_out.extend_from_slice(b"data: [DONE]\n\n");
                 } else {
-                    initial_out.extend_from_slice(buf.as_bytes());
+                    initial_out.extend_from_slice(&buf);
                 }
             }
             lease.finish_ok(now_ms);
@@ -351,19 +362,13 @@ pub async fn inspect_and_stream(
     struct RelayState<S> {
         stream: S,
         conv: Option<ResponsesStream>,
-        buf: String,
+        buf: Vec<u8>,
         pending: Vec<u8>,
         lease: Option<AccountLease>,
         now_ms: u64,
         done: bool,
     }
-    impl<S> Drop for RelayState<S> {
-        fn drop(&mut self) {
-            if let Some(l) = self.lease.take() {
-                l.finish_ok(self.now_ms);
-            }
-        }
-    }
+    // Dropping an unfinished stream releases its lease without crediting success.
     let state = RelayState {
         stream,
         conv,
@@ -383,7 +388,7 @@ pub async fn inspect_and_stream(
         loop {
             if let Some(c) = st.conv.as_mut() {
                 while let Some((idx, sep)) = find_sse_boundary(&st.buf) {
-                    let block = st.buf[..idx].to_owned();
+                    let block = String::from_utf8_lossy(&st.buf[..idx]).into_owned();
                     st.buf = st.buf[idx + sep..].to_owned();
                     let data = sse_data(&block);
                     let trimmed = data.trim();
@@ -423,7 +428,7 @@ pub async fn inspect_and_stream(
                 }
             } else if !st.buf.is_empty() {
                 let raw = std::mem::take(&mut st.buf);
-                if extract_inline_error(&sse_data(&raw)).is_some()
+                if extract_inline_error(&sse_data(&String::from_utf8_lossy(&raw))).is_some()
                     && let Some(l) = st.lease.take()
                 {
                     l.finish_fail(502, false, 0, st.now_ms);
@@ -431,7 +436,7 @@ pub async fn inspect_and_stream(
                 return Some((Ok(Bytes::from(raw)), st));
             }
             match st.stream.next().await {
-                Some(Ok(chunk)) => st.buf.push_str(&String::from_utf8_lossy(&chunk)),
+                Some(Ok(chunk)) => st.buf.extend_from_slice(&chunk),
                 Some(Err(e)) => {
                     st.done = true;
                     if let Some(l) = st.lease.take() {
@@ -443,14 +448,15 @@ pub async fn inspect_and_stream(
                 None => {
                     st.done = true;
                     if let Some(c) = st.conv.as_mut() {
-                        if !st.buf.trim().is_empty()
-                            && let Ok(obj) = serde_json::from_str::<Value>(sse_data(&st.buf).trim())
+                        if !st.buf.trim_ascii().is_empty()
+                            && let Ok(obj) = serde_json::from_str::<Value>(sse_data(&String::from_utf8_lossy(&st.buf)).trim())
                         {
                             encode_chunks(c.feed_event(&obj), &mut st.pending);
                         }
-                        encode_chunks(c.finish(), &mut st.pending);
-                        if !c.is_error() {
+                        if c.is_done() && !c.is_error() {
                             st.pending.extend_from_slice(b"data: [DONE]\n\n");
+                        } else if let Some(l) = st.lease.take() {
+                            l.finish_fail(502, false, 0, st.now_ms);
                         }
                     }
                     if let Some(l) = st.lease.take() {
@@ -466,3 +472,7 @@ pub async fn inspect_and_stream(
     });
     Ok(Body::from_stream(out_stream))
 }
+
+#[cfg(test)]
+#[path = "deepai_stream_tests.rs"]
+mod tests;
