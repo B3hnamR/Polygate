@@ -222,7 +222,7 @@ tested('ported','resting_relay_obeys_provider_restrictions_and_explicit_pins','r
 tested('ported','relay_rollups_survive_pruning_and_count_each_exit_once','relay-manage:135')
 tested('ported','relay_limit_counts_one_spell_and_does_not_claim_success','relay-manage:147')
 tested('partial','relay_targets_are_public_https_domains_only','relay-reach:6')
-tested('partial','remove_spare_exit_from_pins_but_keep_mcp_route','relay-manage:48')
+tested('ported',['renaming_a_masked_route_preserves_login_and_mcp_dependency_without_echoing_secrets','remove_spare_exit_from_pins_but_keep_mcp_route'],'relay-manage:48')
 tested('ported',['network_policy_keeps_standby_order_and_large_cursor_precision','unavailable_and_tried_rows_do_not_take_turns'],'network-choice:10')
 tested('ported','pasted_lists_preserve_input_order_and_protocol_preference','proxy-engine:27')
 tested('ported','imported_proxy_formats_preserve_range_and_json_order','proxy-engine:78')
