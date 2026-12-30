@@ -178,10 +178,9 @@ async fn dispatch_single_rpc(
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
 
-    // Notifications never execute tools or produce responses, including in batches.
-    if id.is_null() && (req.get("id").is_none() || (req["jsonrpc"] == "2.0" && !method.is_empty()))
-        && !(method == "notifications/initialized" && req["jsonrpc"] == "2.0")
-    {
+    // Only structurally valid notifications may be silently acknowledged.
+    let valid = req["jsonrpc"] == "2.0" && !method.is_empty();
+    if valid && id.is_null() && method != "notifications/initialized" {
         return (None, None);
     }
     let now = now_ms();
@@ -202,7 +201,7 @@ async fn dispatch_single_rpc(
         )
     };
 
-    if req["jsonrpc"] != "2.0" || method.is_empty() {
+    if !valid {
         return err(-32600, "Invalid JSON-RPC request");
     }
     let Some(ref settings) = live_settings(state, key) else {
