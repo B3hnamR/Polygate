@@ -620,6 +620,10 @@ tested('ported','psiphon_status_excludes_starting_regions_and_preserves_service_
 tested('covered','check_rank_prefers_opencode_check_models','check-models:5')
 tested('ported','dashboard_checks_list_then_chat_with_saved_auth_and_keep_models_unchanged','route-test:30 route-test:48 route-test:67')
 tested('partial','dashboard_checks_list_then_chat_with_saved_auth_and_keep_models_unchanged','route-test:37 route-test:43')
+tested('ported','inspection_never_creates_a_profile_or_migrates_activity_or_moves_a_bad_vault','backend-state-regressions:87 bugfix-batch:85')
+tested('partial','inspection_never_creates_a_profile_or_migrates_activity_or_moves_a_bad_vault','bugfix-batch:90')
+tested('ported','auto_retires_gone_model_and_answers_with_the_next_candidate','bugfix-batch:44')
+tested('ported','collected_chat_allows_sustained_output_and_returns_504_on_silence','bugfix-batch:35')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
