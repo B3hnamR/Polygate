@@ -708,3 +708,33 @@ async fn dashboard_custom_tls_roundtrip_sets_secure_sessions_and_restores_http()
     );
     tls::shutdown();
 }
+
+#[tokio::test]
+async fn missing_certificate_and_failed_disable_leave_only_loopback_recovery() {
+    use super::{native_https_ops as ops, native_tls_server as tls};
+    use crate::storage::{load_settings, save_settings};
+    let _lock = tls::TEST_RUNTIME.lock().await;
+    let f = super::native_protocol_tests::fixture().await;
+    let root = &f.state_dir;
+    let mut settings = load_settings(root).unwrap();
+    settings["https"] = json!({"mode":"custom","domain":"missing.example.test","bindHost":"0.0.0.0","port":0,"httpPort":80,"redirect":true});
+    save_settings(root,settings.clone()).unwrap();
+    tls::register_router(super::native_server::router(f.state.clone()));
+    assert!(tls::reload_registered(root).await.is_err());
+    let revision = tls::revision();
+    let key = root.join("vault.key");
+    let hidden = root.join("unavailable.key");
+    std::fs::rename(&key,&hidden).unwrap();
+    let status = ops::handle_disable(&f.state).status();
+    std::fs::rename(&hidden,&key).unwrap();
+    assert_eq!(status,400);
+    assert_eq!(tls::revision(),revision);
+    assert_eq!(load_settings(root).unwrap()["https"],settings["https"]);
+    assert!(!runtime_status().0);
+    assert!(!tls::http_listener_active());
+    assert!(super::ADDRESS.parse::<std::net::SocketAddr>().unwrap().ip().is_loopback());
+    assert!(f.base.starts_with("http://127.0.0.1:"));
+    let health = f.client.get(format!("{}/healthz",f.base)).send().await.unwrap();
+    assert_eq!(health.status(),200);
+    tls::shutdown();
+}
