@@ -47,7 +47,23 @@ async fn probe_single_model(
     state: &StandaloneState,
     model: &ModelRecord,
     settings: &Value,
+    stop: Option<&AtomicBool>,
 ) -> Value {
+    // Share gateway capacity without charging any client's budget or model health.
+    let probe = super::native_keys::ClientKey::read(&json!({"id":"internal-probe"}));
+    let _permit = match state.keys.admit(&probe, settings, std::time::Duration::from_secs(30)).await {
+        Ok(permit) => permit,
+        Err(e) => return json!({"id":model.id,"ok":false,"queueError":true,
+            "status":e.status.as_u16(),"summary":e.message}),
+    };
+    // A queued check may outlive its route, catalog revision or batch.
+    let fresh = crate::storage::load_settings(&state.backend.state_dir).unwrap_or_default();
+    if stop.is_some_and(|flag| flag.load(Ordering::SeqCst))
+        || state.models.get(&model.id).is_none_or(|current| current.revision != model.revision)
+    {
+        return json!({"id":model.id,"ok":false,"skipped":true,"summary":"Check cancelled or model changed"});
+    }
+    let settings = &fresh;
     let prov_cfg = settings
         .get("providers")
         .and_then(Value::as_array)
@@ -176,7 +192,11 @@ impl Schedule {
                     continue;
                 }
                 self.attempted.insert(model.id.clone(), now);
-                let result = probe_single_model(state, &model, &fresh).await;
+                let result = probe_single_model(state, &model, &fresh, None).await;
+                if result["queueError"] == true || result["skipped"] == true {
+                    self.attempted.remove(&model.id);
+                    continue;
+                }
                 if pause_provider(&result) {
                     self.backoff
                         .insert(id.into(), clock().saturating_add(900_000));
@@ -221,7 +241,7 @@ pub async fn handle(state: &StandaloneState, path: &str, val: &Value) -> Respons
         && let Some(model_id) = val.get("id").and_then(Value::as_str)
         && let Some(model) = state.models.get(model_id)
     {
-        return ok_json(probe_single_model(state, &model, &settings).await);
+        return ok_json(probe_single_model(state, &model, &settings, None).await);
     }
 
     let provider_id = val
@@ -295,7 +315,7 @@ pub async fn handle(state: &StandaloneState, path: &str, val: &Value) -> Respons
 
     // Batch probe all models registered for this provider.
     if let Some(model) = state.models.get(provider_id) {
-        return ok_json(probe_single_model(state, &model, &settings).await);
+        return ok_json(probe_single_model(state, &model, &settings, None).await);
     }
     let provider = settings["providers"]
         .as_array()
@@ -359,7 +379,11 @@ pub async fn handle(state: &StandaloneState, path: &str, val: &Value) -> Respons
                 run["note"] = json!(format!("Stopped after {i} of {}", models.len()));
                 break;
             }
-            let result = probe_single_model(&state, m, &settings).await;
+            let result = probe_single_model(&state, m, &settings, Some(&flag)).await;
+            if result["queueError"] == true || result["skipped"] == true {
+                run["note"] = result["summary"].clone();
+                break;
+            }
             let field = if result["ok"] == true { "ok" } else { "failed" };
             run[field] = json!(run[field].as_u64().unwrap_or(0) + 1);
             if result["modelLimited"] == true {

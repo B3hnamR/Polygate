@@ -335,3 +335,56 @@ async fn dashboard_checks_save_pins_interval_and_visible_stop_state() {
         404
     );
 }
+
+#[tokio::test]
+async fn busy_probe_leaves_model_unchecked_and_does_not_dispatch_after_disable() {
+    let f = fixture().await;
+    prepare(&f, "busy-check", &["text"]);
+    let mut model = f.state.models.get("busy-check/0").unwrap();
+    model.state = ModelState::Unchecked;
+    f.state.models.upsert(model);
+    let model = f.state.models.get("busy-check/0").unwrap();
+    let mut settings = crate::storage::load_settings(&f.state_dir).unwrap();
+    settings["maxConcurrent"] = json!(1);
+    settings["maxQueue"] = json!(0);
+    crate::storage::save_settings(&f.state_dir, settings.clone()).unwrap();
+    let key = crate::gateway::native_keys::ClientKey::read(&json!({"id":"hold"}));
+    let hold = f
+        .state
+        .keys
+        .admit(&key, &settings, Duration::from_secs(1))
+        .await
+        .ok()
+        .unwrap();
+    let result = probe_single_model(&f.state, &model, &settings, None).await;
+    assert_eq!(result["queueError"], true, "{result}");
+    assert!(result["summary"].as_str().unwrap().contains("queue"));
+    let unchecked = f.state.models.get(&model.id).unwrap();
+    assert_eq!(unchecked.state, ModelState::Unchecked);
+    assert_eq!(unchecked.fail_count, 0);
+    assert_eq!(f.call_count(), 0);
+
+    settings["maxQueue"] = json!(1);
+    let queued = probe_single_model(&f.state, &model, &settings, None);
+    let disable = async {
+        while f.state.keys.counts().1 == 0 {
+            tokio::task::yield_now().await;
+        }
+        let mut disabled = settings.clone();
+        disabled["enabled"] = json!(false);
+        crate::storage::save_settings(&f.state_dir, disabled).unwrap();
+        drop(hold);
+    };
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(queued, disable)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result["ok"], false);
+    assert_eq!(f.call_count(), 0);
+    assert_eq!(f.state.keys.counts(), (0, 0));
+    crate::storage::save_settings(&f.state_dir, settings.clone()).unwrap();
+    let result = probe_single_model(&f.state, &model, &settings, None).await;
+    assert_eq!(result["state"], "available", "{result}");
+    assert_eq!(f.call_count(), 1);
+}
