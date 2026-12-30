@@ -58,8 +58,17 @@ pub(super) fn preserve_local(next: &mut Value, current: &Value, manager: bool) {
     if manager {
         return;
     }
+    // Imported profiles cannot choose local tunnel executables, even when
+    // an older backup omitted the entire section.
+    for section in ["warp", "tor", "lantern"] {
+        if current[section].get("helperPath").is_some() && !next[section].is_object() {
+            next[section] = json!({});
+        }
+        if let Some(target) = next.get_mut(section) {
+            keep(target, &current[section], "helperPath");
+        }
+    }
     for (path, fields) in [
-        ("/warp", &["helperPath"][..]),
         ("/deepai", &["proofHelper", "proofMode"][..]),
         ("/freebuff", &["deviceWorker"][..]),
         ("/freebuff/workspace", &["pendingPath"][..]),
@@ -115,5 +124,20 @@ fn keep(next: &mut Value, current: &Value, field: &str) {
         } else {
             obj.remove(field);
         }
+    }
+}
+
+#[test]
+fn remote_backup_preserves_only_local_tunnel_binaries() {
+    for section in ["warp", "tor", "lantern"] {
+        let local = json!({(section):{"helperPath":"local","enabled":true}});
+        let mut next = json!({});
+        preserve_local(&mut next, &local, false);
+        assert_eq!(next[section], json!({"helperPath":"local"}));
+        next[section] = json!({"helperPath":"foreign","enabled":false});
+        preserve_local(&mut next, &local, false);
+        assert_eq!(next[section], json!({"helperPath":"local","enabled":false}));
+        preserve_local(&mut next, &json!({}), false);
+        assert!(next[section].get("helperPath").is_none());
     }
 }
