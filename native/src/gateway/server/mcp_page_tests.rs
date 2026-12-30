@@ -197,3 +197,39 @@ async fn dashboard_reconnect_recovers_missing_enabled_http_server_and_never_over
     assert_eq!(reconnect().await.unwrap().status(), 400);
     assert!(!f.state.mcp.server_entry("fixture").unwrap().enabled);
 }
+
+#[tokio::test]
+async fn closing_at_final_catalog_reply_prevents_publication() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let base = serve(Router::new().route(
+        "/",
+        post(move |Json(req): Json<Value>| {
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert_eq!(req["method"], ["initialize", "tools/list"][n]);
+                Json(json!({"jsonrpc":"2.0","id":req["id"],"result":{"tools":[]}}))
+            }
+        }),
+    ))
+    .await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let result = checked_rpc(
+        &client,
+        &base,
+        &BTreeMap::new(),
+        5,
+        "tools/list",
+        json!({}),
+        || {
+            if calls.load(Ordering::SeqCst) == 2 {
+                Err("Disconnected".into())
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .await;
+    assert_eq!(result.unwrap_err(), "Disconnected");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}

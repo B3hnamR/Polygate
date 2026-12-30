@@ -120,7 +120,7 @@ pub(super) async fn dashboard_call(
 ) -> Result<Value, String> {
     use super::{mcp_hub::McpServerEntry, native_mcp_client as rpc};
     let active = state.mcp.server_entry(id).ok_or("server_not_found")?;
-    let mut changed = state.mcp.watch_call(&active).ok_or("MCP server disabled")?;
+    let changed = state.mcp.watch_call(&active).ok_or("MCP server disabled")?;
     let settings = crate::storage::load_settings(&state.backend.state_dir)
         .ok_or("Cannot load MCP settings")?;
     let mut rows = settings["mcp"]["servers"]
@@ -142,7 +142,7 @@ pub(super) async fn dashboard_call(
         if entry != active {
             return Err("Reconnect the saved MCP program first".into());
         }
-        return rpc::call_entry_tool(&state.backend.client, &entry, tool, args).await;
+        return while_current(changed, rpc::call_entry_tool(&state.backend.client, &entry, tool, args)).await;
     };
     let pin = entry.route_id.as_deref().unwrap_or_default();
     let client = routed(&state.backend.client, &settings, pin, &state.proxies)?;
@@ -162,6 +162,13 @@ pub(super) async fn dashboard_call(
             Ok(())
         },
     );
+    while_current(changed,call).await
+}
+
+async fn while_current<T>(
+    mut changed: tokio::sync::watch::Receiver<()>,
+    call: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T,String> {
     tokio::select! {
         biased;
         _=changed.changed()=>Err("MCP server changed".into()),
@@ -283,4 +290,21 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         task.abort();
     }
+}
+
+#[tokio::test]
+async fn stale_calls_never_dispatch_and_a_late_stream_failure_cannot_replace_the_reply() {
+    let (sender, ticket) = tokio::sync::watch::channel(());
+    drop(sender);
+    let result: Result<(),String> = while_current(ticket, async {panic!("dispatched after close")}).await;
+    assert_eq!(result.unwrap_err(),"MCP server changed");
+    let (_sender,ticket) = tokio::sync::watch::channel(());
+    let chunks = futures_util::stream::iter([
+        Ok(b"data: {\"id\":\"1\",\"result\":false}\n\n".as_slice()),
+        Ok(b"data: {\"id\":1,\"result\":true}\n\n".as_slice()),
+        Err("late failure")
+    ]);
+    let id = Value::from(1);
+    let reply = while_current(ticket,super::mcp_reply::read(chunks,true,&id)).await.unwrap();
+    assert_eq!(reply["result"],true);
 }
