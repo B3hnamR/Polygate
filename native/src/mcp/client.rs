@@ -47,16 +47,7 @@ pub(super) fn plan(command: Command) -> Value {
             };
             json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id,"reason":reason}})
         }
-        Incoming { method, identified } => match (identified, method.as_str()) {
-            (true, "") => json!({"action":"settle"}),
-            (true, "ping") => json!({"action":"reply","result":{}}),
-            (true, "roots/list") => json!({"action":"reply","result":{"roots":[]}}),
-            (true, _) => {
-                json!({"action":"reply","error":{"code":-32601,"message":format!("Polygate does not support {method}")}})
-            }
-            (false, "notifications/tools/list_changed") => json!({"action":"refresh"}),
-            _ => json!({"action":"ignore"}),
-        },
+        Incoming { method, identified } => control::incoming(&method, identified),
         Page {
             page,
             more,
@@ -97,3 +88,6 @@ mod tests {
         assert_eq!(cmd("", true)["action"], "settle");
     }
 }
+
+#[path = "control.rs"]
+mod control;

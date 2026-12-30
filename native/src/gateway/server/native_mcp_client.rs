@@ -383,7 +383,10 @@ pub async fn stdio_rpc(
     stdio_rpc_entry(&entry, method, params).await
 }
 
-async fn write_stdio_msg(stdin: &mut tokio::process::ChildStdin, msg: Value) -> Result<(), String> {
+#[path = "../../mcp/control.rs"]
+mod control;
+
+async fn write_stdio_msg(stdin: &mut (impl tokio::io::AsyncWrite + Unpin), msg: Value) -> Result<(), String> {
     let mut line = serde_json::to_vec(&msg).map_err(|e| e.to_string())?;
     line.push(b'\n');
     stdin.write_all(&line).await.map_err(|e| e.to_string())?;
@@ -392,6 +395,7 @@ async fn write_stdio_msg(stdin: &mut tokio::process::ChildStdin, msg: Value) -> 
 
 async fn read_stdio_for_id(
     reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
     wanted_id: u64,
     timeout: Duration,
 ) -> Result<Value, String> {
@@ -406,9 +410,19 @@ async fn read_stdio_for_id(
         if n == 0 {
             return Err("stdio MCP closed unexpectedly".to_owned());
         }
-        if let Ok(doc) = serde_json::from_str::<Value>(line.trim())
-            && doc.get("id").and_then(Value::as_u64) == Some(wanted_id)
-        {
+        let Ok(doc) = serde_json::from_str::<Value>(line.trim()) else { continue };
+        if let Some(method) = doc["method"].as_str() {
+            let id = &doc["id"];
+            let mut action = control::incoming(method, id.is_string() || id.is_number());
+            if action["action"] == "reply" {
+                action.as_object_mut().unwrap().remove("action");
+                action["jsonrpc"] = json!("2.0");
+                action["id"] = id.clone();
+                tokio::time::timeout_at(deadline, write_stdio_msg(writer, action))
+                    .await.map_err(|_| "stdio MCP timeout".to_owned())??;
+            }
+        } else if doc["id"].as_u64() == Some(wanted_id)
+            && (doc.get("result").is_some() || doc.get("error").is_some()) {
             return Ok(doc);
         }
     }
@@ -476,10 +490,11 @@ pub async fn stdio_rpc_entry(
     let mut negotiated = None;
     let mut req_id = 1u64;
     if method != "initialize" {
-        let _ = write_stdio_msg(&mut stdin, init_line).await;
+        write_stdio_msg(&mut stdin, init_line).await?;
+        req_id = 2;
         if let Ok(Ok(init_doc)) = tokio::time::timeout(
             Duration::from_secs(5),
-            read_stdio_for_id(&mut reader, 1, timeout),
+            read_stdio_for_id(&mut reader, &mut stdin, 1, timeout),
         )
         .await
             && init_doc.get("error").is_none()
@@ -490,7 +505,6 @@ pub async fn stdio_rpc_entry(
                 json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
             )
             .await;
-            req_id = 2;
         }
     }
     write_stdio_msg(
@@ -503,7 +517,7 @@ pub async fn stdio_rpc_entry(
         }),
     )
     .await?;
-    let doc = read_stdio_for_id(&mut reader, req_id, timeout).await?;
+    let doc = read_stdio_for_id(&mut reader, &mut stdin, req_id, timeout).await?;
     drop(stdin);
     let _ = child.kill().await;
     if let Some(err) = doc.get("error") {

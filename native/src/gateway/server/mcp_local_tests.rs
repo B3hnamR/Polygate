@@ -102,9 +102,14 @@ fn refresh_publishes_only_latest_enabled_server_revision() {
 async fn local_reply_keeps_split_unicode() {
     let text = json!({"id":1,"result":"你好 🌍"}).to_string() + "\n";
     let mut reader = BufReader::with_capacity(1, text.as_bytes());
-    let result = read_stdio_for_id(&mut reader, 1, Duration::from_secs(1))
-        .await
-        .unwrap();
+    let result = read_stdio_for_id(
+        &mut reader,
+        &mut tokio::io::sink(),
+        1,
+        Duration::from_secs(1),
+    )
+    .await
+    .unwrap();
     assert_eq!(result["result"], "你好 🌍");
 }
 
@@ -135,4 +140,38 @@ fn assigned_suffix_cannot_shadow_another_mcp_tool() {
     for t in specs {
         assert_eq!(hub.resolve_tool(&t.exposed_name).unwrap().name, t.name);
     }
+}
+
+#[tokio::test]
+async fn stdio_control_preserves_opaque_ping_ids_without_forwarding_params_or_settling_a_call() {
+    let mut input = Vec::new();
+    for doc in [
+        json!({"method":"ping","id":"opaque","params":{"private":"not public"}}),
+        json!({"method":"ping","id":2}),
+        json!({"method":"roots/list","id":"list"}),
+        json!({"method":"unknown","id":3}),
+        json!({"method":"ping"}),
+        json!({"id":"2","result":"wrong type"}),
+        json!({"id":1,"result":"late init"}),
+        json!({"id":2,"result":"answer"}),
+    ] {
+        input.extend_from_slice(doc.to_string().as_bytes());
+        input.push(b'\n');
+    }
+    let mut out = Vec::new();
+    let result = read_stdio_for_id(&mut input.as_slice(), &mut out, 2, Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert_eq!(result["result"], "answer");
+    let replies: Vec<Value> = std::str::from_utf8(&out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 4);
+    for (i, id) in [json!("opaque"), json!(2)].into_iter().enumerate() {
+        assert_eq!(replies[i], json!({"jsonrpc":"2.0","id":id,"result":{}}));
+    }
+    assert_eq!(replies[2]["result"], json!({"roots":[]}));
+    assert_eq!(replies[3]["error"]["code"], -32601);
 }
