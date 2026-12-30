@@ -209,6 +209,10 @@ pub fn ensure_managed_route(
                 obj.insert("url".into(), json!(url));
                 if route_id == "warp" {
                     obj.insert("kind".into(), json!("warp"));
+                    if explicit_stop {
+                        obj.insert("exhaustedUntil".into(), json!(0));
+                        obj.insert("status".into(), json!(""));
+                    }
                 }
                 if obj.get("enabled").and_then(Value::as_bool) != Some(enabled) {
                     obj.insert("enabled".into(), json!(enabled));

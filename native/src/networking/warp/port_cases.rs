@@ -60,3 +60,40 @@ fn inspecting_warp_readiness_does_not_consume_a_pool_turn() {
         assert_eq!(state.select_port(&Value::Null, true), Some(expected));
     }
 }
+
+#[test]
+fn automatic_warp_split_remembers_success_and_obeys_forced_modes() {
+    for mode in ["", "auto"] {
+        assert_eq!(split_order(mode, None), ["", "64:2:2048"]);
+        assert_eq!(split_order(mode, Some(false)), ["", "64:2:2048"]);
+        assert_eq!(split_order(mode, Some(true)), ["64:2:2048", ""]);
+    }
+    assert_eq!(split_order("on", Some(false)), ["64:2:2048"]);
+    assert_eq!(split_order("off", Some(true)), [""]);
+}
+
+#[test]
+fn warp_stop_clears_stale_status_only_on_the_managed_tunnel() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("vault.key"), [20; 32]).unwrap();
+    let peer = json!({"id":"other","enabled":true,"exhaustedUntil":99000,"status":"limited"});
+    let settings = json!({"providers":[],"routeId":"direct","routes":[
+        {"id":"warp","enabled":true,"managed":true,"exhaustedUntil":99000,"status":"Daily Free allowance used"},
+        peer
+    ]});
+    crate::storage::save_settings(root, settings).unwrap();
+    ensure_managed_route(
+        root,
+        ROUTE_ID,
+        "Cloudflare WARP",
+        "socks5://127.0.0.1:40000",
+        false,
+        true,
+    );
+    let after = crate::storage::load_settings(root).unwrap();
+    assert_eq!(after["routes"][0]["exhaustedUntil"], 0);
+    assert_eq!(after["routes"][0]["status"], "");
+    assert_eq!(after["routes"][0]["enabled"], false);
+    assert_eq!(after["routes"][1], peer);
+}

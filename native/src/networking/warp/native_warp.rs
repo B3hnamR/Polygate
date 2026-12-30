@@ -46,6 +46,7 @@ struct WarpState {
     progress_stage: String,
     progress_message: String,
     rr: usize,
+    working_split: Option<bool>,
     epoch: u64,
     cancel: Option<tokio::sync::oneshot::Sender<()>>,
     #[cfg(test)]
@@ -64,6 +65,7 @@ impl Default for WarpState {
             progress_stage: "idle".to_owned(),
             progress_message: "WARP is idle".to_owned(),
             rr: 0,
+            working_split: None,
             epoch: 0,
             cancel: None,
             #[cfg(test)]
@@ -203,10 +205,11 @@ async fn register_identity(helper: &Path, file: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn split_order(mode: &str) -> Vec<&'static str> {
+fn split_order(mode: &str, working: Option<bool>) -> Vec<&'static str> {
     match mode {
         "off" => vec![""],
         "on" => vec![DEFAULT_SPLIT],
+        _ if working == Some(true) => vec![DEFAULT_SPLIT, ""],
         _ => vec!["", DEFAULT_SPLIT],
     }
 }
@@ -234,7 +237,8 @@ async fn start_one_tunnel(
     split_mode: &str,
 ) -> Result<WarpTunnel, String> {
     let mut tried = Vec::new();
-    for split in split_order(split_mode) {
+    let working = runtime().lock().ok().and_then(|rt| rt.working_split);
+    for split in split_order(split_mode, working) {
         for ep in endpoint_candidates(preferred_endpoint) {
             write_identity_endpoint(identity, &ep)?;
             let label = format!("{ep} {}", if split.is_empty() { "plain" } else { "split" });
@@ -462,6 +466,7 @@ pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
                     if rt.egress.is_none() {
                         rt.egress = tunnel.egress.clone();
                     }
+                    rt.working_split = Some(tunnel.split);
                     rt.tunnels.insert(port, tunnel);
                     lifecycle::monitor(rt.epoch,port);
                     rt.state = "connected".to_owned();
