@@ -37,6 +37,19 @@ impl WarpState {
     }
 }
 
+/// Cancellation wins even if a registration or readiness result is also ready.
+/// Dropping the worker future releases its kill-on-drop child.
+pub(super) async fn stage<T>(
+    cancelled: &mut oneshot::Receiver<()>,
+    work: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _=cancelled=>None,
+        result=work=>Some(result)
+    }
+}
+
 pub(super) struct Setup(u64);
 impl Setup {
     pub(super) fn begin(fresh: bool) -> Option<(Self, oneshot::Receiver<()>)> {
@@ -193,5 +206,48 @@ mod tests {
         assert!(!rt.remove_exited(0, 40000));
         assert!(rt.tunnels.contains_key(&40000));
         assert!(rt.remove_exited(rt.epoch, 40000));
+    }
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct PendingHelper<'a>(&'a AtomicUsize);
+    impl Drop for PendingHelper<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn warp_stop_cancels_registration_rotation_and_unadmitted_readiness() {
+        for (fresh, ready) in [(false, false), (true, false), (false, true)] {
+            let mut rt = WarpState::default();
+            let (setup, mut cancel) = Setup::claim(&mut rt, fresh).unwrap();
+            let setup = std::mem::ManuallyDrop::new(setup);
+            let dropped = AtomicUsize::new(0);
+            let (tx, rx) = oneshot::channel();
+            let started = AtomicUsize::new(0);
+            let work = async {
+                let _helper = ready.then_some(()).map(|_| PendingHelper(&dropped));
+                started.fetch_add(1, Ordering::SeqCst);
+                rx.await.unwrap()
+            };
+            {
+                let stage = stage(&mut cancel, work);
+                tokio::pin!(stage);
+                tokio::select! {biased; _=&mut stage=>panic!("completed before stop"), _=std::future::ready(())=>{} }
+                assert_eq!(started.load(Ordering::SeqCst), 1);
+                rt.stop();
+                tx.send(7u32).unwrap();
+                assert_eq!(stage.await, None);
+            }
+            assert_eq!(dropped.load(Ordering::SeqCst), usize::from(ready));
+            assert!(!setup.owns(&rt));
+            assert!(!rt.busy && rt.tunnels.is_empty());
+            assert_eq!(rt.state, "disconnected");
+        }
     }
 }

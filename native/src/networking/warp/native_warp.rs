@@ -434,11 +434,10 @@ pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
                 "registering",
                 &format!("Registering WARP identity {}/{pool}…", i + 1),
             );
-            let registration=tokio::select! {
-                biased;
-                _=&mut cancelled=>return stopped(),
-                result=register_identity(&helper,&file)=>result,
-            };
+            let Some(registration) = lifecycle::stage(
+                &mut cancelled, register_identity(&helper, &file),
+            ).await else { return stopped() };
+            if !setup.current() { return stopped(); }
             if let Err(e) = registration {
                 if first_err.is_none() {
                     first_err = Some(e);
@@ -454,11 +453,9 @@ pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
             "starting",
             &format!("Starting WARP tunnel {}/{pool} on port {port}…", i + 1),
         );
-        let launch=tokio::select! {
-            biased;
-            _=&mut cancelled=>return stopped(),
-            result=start_one_tunnel(&helper,&file,i,port,&preferred_ep,&split_mode)=>result,
-        };
+        let Some(launch) = lifecycle::stage(
+            &mut cancelled, start_one_tunnel(&helper, &file, i, port, &preferred_ep, &split_mode),
+        ).await else { return stopped() };
         match launch {
             Ok(tunnel) => {
                 if let Ok(mut rt) = runtime().lock() {
