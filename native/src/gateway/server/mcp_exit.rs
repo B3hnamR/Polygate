@@ -88,18 +88,85 @@ pub(super) fn client(
 }
 
 pub(super) fn saved(state: &StandaloneState, id: &str) -> Result<Client, String> {
-    let settings = crate::storage::load_settings(&state.backend.state_dir).ok_or("Cannot load MCP settings")?;
-    if settings["mcp"]["enabled"]==false{
+    let settings = crate::storage::load_settings(&state.backend.state_dir)
+        .ok_or("Cannot load MCP settings")?;
+    if settings["mcp"]["enabled"] == false {
         return Err("Turn the MCP hub on before reconnecting".into());
     }
     if state.mcp.server_entry(id).is_none() {
-        let saved=settings["mcp"]["servers"].as_array().and_then(|rows|rows.iter().find(|row|row["id"]==id))
+        let saved = settings["mcp"]["servers"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == id))
             .ok_or("missing MCP server")?;
-        let entry:super::mcp_hub::McpServerEntry=serde_json::from_value(saved.clone()).map_err(|_|"Invalid saved MCP server")?;
+        let entry: super::mcp_hub::McpServerEntry =
+            serde_json::from_value(saved.clone()).map_err(|_| "Invalid saved MCP server")?;
         state.mcp.restore_missing(entry)?;
     }
-    let entry = state.mcp.server_entry(id).filter(|e|e.enabled).ok_or("MCP server disabled")?;
+    let entry = state
+        .mcp
+        .server_entry(id)
+        .filter(|e| e.enabled)
+        .ok_or("MCP server disabled")?;
     client(state, entry.url.as_deref(), entry.route_id.as_deref())
+}
+
+// Resolve the saved endpoint for every dashboard call. Never combine a new
+// destination with headers, route credentials or a program from an old entry.
+pub(super) async fn dashboard_call(
+    state: &StandaloneState,
+    id: &str,
+    tool: &str,
+    args: Value,
+) -> Result<Value, String> {
+    use super::{mcp_hub::McpServerEntry, native_mcp_client as rpc};
+    let active = state.mcp.server_entry(id).ok_or("server_not_found")?;
+    let mut changed = state.mcp.watch_call(&active).ok_or("MCP server disabled")?;
+    let settings = crate::storage::load_settings(&state.backend.state_dir)
+        .ok_or("Cannot load MCP settings")?;
+    let mut rows = settings["mcp"]["servers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["id"] == id);
+    let entry: McpServerEntry =
+        serde_json::from_value(rows.next().ok_or("server_not_found")?.clone())
+            .map_err(|_| "Invalid MCP server")?;
+    if rows.next().is_some()
+        || !entry.enabled
+        || settings["mcp"]["enabled"] == false
+        || entry.disabled_tools.iter().any(|name| name == tool)
+    {
+        return Err("MCP tool disabled or ambiguous".into());
+    }
+    let Some(url) = entry.url.as_deref().filter(|s| !s.is_empty()) else {
+        if entry != active {
+            return Err("Reconnect the saved MCP program first".into());
+        }
+        return rpc::call_entry_tool(&state.backend.client, &entry, tool, args).await;
+    };
+    let pin = entry.route_id.as_deref().unwrap_or_default();
+    let client = routed(&state.backend.client, &settings, pin, &state.proxies)?;
+    let call = rpc::checked_rpc(
+        &client,
+        url,
+        &entry.headers,
+        entry.timeout_sec.unwrap_or(60),
+        "tools/call",
+        serde_json::json!({"name":tool,"arguments":args}),
+        || {
+            let current = crate::storage::load_settings(&state.backend.state_dir)
+                .ok_or("Cannot load MCP settings")?;
+            if current["mcp"] != settings["mcp"] || !same_route(&settings, &current, pin) {
+                return Err("MCP settings changed during initialization".into());
+            }
+            Ok(())
+        },
+    );
+    tokio::select! {
+        biased;
+        _=changed.changed()=>Err("MCP server changed".into()),
+        result=call=>result,
+    }
 }
 
 #[cfg(test)]

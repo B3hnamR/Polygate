@@ -609,31 +609,7 @@ pub async fn try_handle(
                     },
                 );
             }
-            let Some(entry) = state.mcp.server_entry(&resolved_server) else {
-                return Some(bad_req("server_not_found"));
-            };
-            let call_res = if entry.url.as_deref().is_some_and(|u| !u.is_empty()) {
-                let client = match super::mcp_exit::client(state, entry.url.as_deref(), entry.route_id.as_deref()) {
-                    Ok(client) => client,
-                    Err(message) => return Some(bad_req(&message)),
-                };
-                native_mcp_client::call_http_entry_tool(
-                    &client,
-                    &entry,
-                    &resolved_tool,
-                    args,
-                )
-                .await
-            } else if entry.command.as_deref().is_some_and(|c| !c.is_empty()) {
-                native_mcp_client::stdio_rpc_entry(
-                    &entry,
-                    "tools/call",
-                    json!({ "name": resolved_tool, "arguments": args }),
-                )
-                .await
-            } else {
-                Err("missing_server_url".to_owned())
-            };
+            let call_res = super::mcp_exit::dashboard_call(state, &resolved_server, &resolved_tool, args).await;
             match call_res {
                 Ok(res) => Some(ok_json(res)),
                 Err(e) => Some(bad_req(&e)),

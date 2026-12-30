@@ -255,3 +255,83 @@ async fn dashboard_masks_remote_login_in_both_save_and_list_responses() {
         Some(url)
     );
 }
+
+#[tokio::test]
+async fn dashboard_call_uses_saved_address_and_stops_when_server_is_disabled() {
+    use crate::gateway::mcp_exit::dashboard_call;
+    use std::sync::Arc;
+    use tokio::{
+        sync::Notify,
+        time::{Duration, timeout},
+    };
+    let f = fixture().await;
+    let entered = Arc::new(Notify::new());
+    let signal = entered.clone();
+    let app = Router::new().route(
+        "/{path}",
+        post(
+            move |axum::extract::Path(path): axum::extract::Path<String>,
+                  Json(doc): Json<Value>| {
+                let signal = signal.clone();
+                async move {
+                    if doc["method"] == "tools/call" && path == "slow" {
+                        signal.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    Json(json!({"jsonrpc":"2.0","id":doc["id"],"result":{"path":path,"tools":[]}}))
+                }
+            },
+        ),
+    );
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", socket.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let mut settings = crate::storage::load_settings(&f.state_dir).unwrap();
+    let original =
+        json!({"id":"trial","enabled":true,"transport":"http","url":format!("{base}/first")});
+    f.state
+        .mcp
+        .upsert_server(serde_json::from_value(original.clone()).unwrap());
+    settings["mcp"] = json!({"enabled":true,"servers":[original]});
+    for path in ["first", "second", "slow"] {
+        settings["mcp"]["servers"][0]["url"] = json!(format!("{base}/{path}"));
+        crate::storage::save_settings(&f.state_dir, settings.clone()).unwrap();
+        if path != "slow" {
+            let result = admin(
+                &f,
+                "call",
+                json!({"server":"trial","tool":"where","arguments":{}}),
+            )
+            .await;
+            assert_eq!(result["path"], path);
+        }
+    }
+    let call = dashboard_call(&f.state, "trial", "where", json!({}));
+    tokio::pin!(call);
+    tokio::select! {
+        _=entered.notified()=>{},
+        res=&mut call=>panic!("call finished early {res:?}"),
+        _=tokio::time::sleep(Duration::from_secs(3))=>panic!("no tool call"),
+    }
+    let mut entry = f.state.mcp.server_entry("trial").unwrap();
+    let mut unrelated = entry.clone();
+    unrelated.id = "independent".into();
+    f.state.mcp.upsert_server(unrelated.clone());
+    let other = f.state.mcp.watch_call(&unrelated).unwrap();
+    entry.enabled = false;
+    f.state.mcp.upsert_server(entry);
+    assert!(
+        timeout(Duration::from_secs(1), call)
+            .await
+            .unwrap()
+            .unwrap_err()
+            .contains("changed")
+    );
+    assert!(!other.has_changed().unwrap());
+    assert!(
+        dashboard_call(&f.state, "trial", "where", json!({}))
+            .await
+            .is_err()
+    );
+    task.abort();
+}

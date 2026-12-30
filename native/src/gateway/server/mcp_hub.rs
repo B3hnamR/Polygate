@@ -21,7 +21,7 @@ fn index_tools(g: &mut HubInner) {
 
 const MAX_CALL_LOGS: usize = 200;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerEntry {
     pub id: String,
@@ -84,6 +84,7 @@ pub(super) struct ServerIdentities(BTreeMap<String, std::sync::Weak<McpServerEnt
 
 struct HubInner {
     servers: BTreeMap<String, Arc<McpServerEntry>>,
+    calls: BTreeMap<String, tokio::sync::watch::Sender<()>>,
     refreshes: BTreeMap<String, tokio::sync::watch::Sender<()>>,
     tools: BTreeMap<String, Vec<McpToolSpec>>,
     errors: BTreeMap<String, String>,
@@ -108,6 +109,7 @@ impl McpHub {
         Self {
             inner: Arc::new(Mutex::new(HubInner {
                 servers: BTreeMap::new(),
+                calls: BTreeMap::new(),
                 refreshes: BTreeMap::new(),
                 tools: BTreeMap::new(),
                 errors: BTreeMap::new(),
@@ -159,8 +161,20 @@ impl McpHub {
         Ok(())
     }
 
+    // Refreshing tools does not invalidate an admitted call. Changing the server does.
+    pub(super) fn watch_call(&self, entry: &McpServerEntry) -> Option<tokio::sync::watch::Receiver<()>> {
+        let mut g = self.inner.lock().ok()?;
+        if !entry.enabled || g.servers.get(&entry.id)?.as_ref() != entry {
+            return None;
+        }
+        Some(g.calls.entry(entry.id.clone()).or_insert_with(|| tokio::sync::watch::channel(()).0).subscribe())
+    }
+
     pub fn upsert_server(&self, entry: McpServerEntry) {
         if let Ok(mut g) = self.inner.lock() {
+            if g.servers.get(&entry.id).is_some_and(|old| old.as_ref() != &entry) {
+                g.calls.remove(&entry.id);
+            }
             g.refreshes.remove(&entry.id);
             g.errors.remove(&entry.id);
             if let Some(old) = g.servers.get(&entry.id)
@@ -177,11 +191,12 @@ impl McpHub {
     // lost their last explicit grant, and invalidate their in-flight refreshes.
     pub(super) fn revoke_key(&self, key: &str) {
         let mut hub = self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let HubInner { servers, refreshes, .. } = &mut *hub;
+        let HubInner { servers, refreshes, calls, .. } = &mut *hub;
         for (id, current) in servers {
             if !current.keys.iter().any(|k| k == key) {
                 continue;
             }
+            calls.remove(id);
             refreshes.remove(id);
             let entry = Arc::make_mut(current);
             entry.keys.retain(|k| k != key);
@@ -193,6 +208,7 @@ impl McpHub {
 
     pub fn replace_servers(&self, entries: Vec<McpServerEntry>) {
         if let Ok(mut g) = self.inner.lock() {
+            g.calls.clear();
             g.refreshes.clear();
             g.errors.clear();
             g.servers.clear();
@@ -207,6 +223,7 @@ impl McpHub {
         let Ok(mut g) = self.inner.lock() else {
             return false;
         };
+        g.calls.remove(id);
         g.refreshes.remove(id);
         g.errors.remove(id);
         g.tools.remove(id);

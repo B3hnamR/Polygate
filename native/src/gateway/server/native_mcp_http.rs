@@ -325,8 +325,14 @@ async fn dispatch_single_rpc(
                         Ok(client) => client,
                         Err(message) => return err(-32000, &message),
                     };
+                    let Some(mut changed) = state.mcp.watch_call(&entry) else {
+                        return err(-32602, "MCP server changed");
+                    };
                     let mut revoked = false;
-                    let result = super::native_mcp_client::checked_rpc(
+                    let result = tokio::select! {
+                        biased;
+                        _ = changed.changed() => return err(-32602, "MCP server changed"),
+                        reply = super::native_mcp_client::checked_rpc(
                         &client,
                         url,
                         &entry.headers,
@@ -353,8 +359,8 @@ async fn dispatch_single_rpc(
                             revoked = false;
                             Ok(())
                         },
-                    )
-                    .await;
+                    ) => reply,
+                    };
                     if revoked {
                         return err(-32602, "MCP access changed during initialization");
                     }
