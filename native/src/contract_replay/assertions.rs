@@ -1,5 +1,4 @@
 //! Extra assertions made by the retired test wrappers, beyond result equality.
-//! Verifier comparison counts are cross-checked by check-retired-contracts.mjs.
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 

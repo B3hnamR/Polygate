@@ -1,5 +1,5 @@
 //! Protect the live-tested OpenCode Free bridge against accidental edits.
-//! See AGENTS.md at the repository root before changing the baseline.
+//! Keep native/opencode-bridge.sha256 pinned to the reviewed bridge.
 use ring::digest::{SHA256, digest};
 use std::path::Path;
 
@@ -47,7 +47,7 @@ pub fn enforce() {
     }
     if let Err(message) = verify(Path::new("src/gateway")) {
         panic!(
-            "OpenCode Free bridge lock failed.\n{message}\nReview the diff against the verified baseline a46cd21. See AGENTS.md before changing the lock."
+            "OpenCode Free bridge lock failed.\n{message}\nCompare against the last verified revision. Do not regenerate the lock to bypass this check."
         );
     }
 }

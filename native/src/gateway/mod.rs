@@ -380,7 +380,7 @@ mod native_zai_stream;
 mod native_zai_routes;
 #[cfg(test)]
 mod normalize;
-// Protected bridge. Read OpenCode guidance in AGENTS.md before changing these modules.
+// Protected bridge. Checksums are enforced by native/opencode-bridge.sha256.
 mod opencode_catalog;
 mod opencode_framing;
 mod opencode_handshake;

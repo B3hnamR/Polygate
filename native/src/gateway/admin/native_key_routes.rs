@@ -290,7 +290,7 @@ mod tests {
         assert_eq!(settings["keys"].as_array().unwrap().len(), 2);
     }
 
-    // model-grant-metadata.test.ts at cf81e39. Exercise both the admin writer
+    // model-grant-metadata.test.ts. Exercise both the admin writer
     // and permission evaluator after serializing and reloading the saved key.
     fn permitted(key: &Value, id: &str, upstream: Option<&str>) -> bool {
         let grants: Vec<String> = serde_json::from_value(key["models"].clone()).unwrap();
