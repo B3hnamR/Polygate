@@ -372,6 +372,56 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn refused_online_password_reset_never_publishes_offline_files() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for existing in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let _guard = control::exclusive(root).unwrap();
+            let socket = tokio::net::UnixListener::bind(root.join("control.sock")).unwrap();
+            let output = root.join("admin-password.txt");
+            if existing {
+                fs::write(&output, "existing fixture").unwrap();
+            }
+            let refuse = async {
+                let (mut stream, _) = socket.accept().await.unwrap();
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") {
+                    assert!(header.len() < 8192);
+                    header.push(stream.read_u8().await.unwrap());
+                }
+                let header = String::from_utf8(header).unwrap().to_ascii_lowercase();
+                assert!(header.starts_with("post /admin/reset-password "));
+                let len: usize = header
+                    .lines()
+                    .find_map(|s| s.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                stream.read_exact(&mut vec![0; len]).await.unwrap();
+                stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            };
+            let args = ["password".to_owned()];
+            let (response, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(run(root, &args), refuse)
+            })
+            .await
+            .unwrap();
+            assert!(response.unwrap_err().to_string().contains("401"));
+            assert!(!root.join("state").exists());
+            if existing {
+                assert_eq!(fs::read_to_string(output).unwrap(), "existing fixture");
+            } else {
+                assert!(!output.exists());
+            }
+            assert_eq!(
+                fs::read_dir(root).unwrap().count(),
+                2 + usize::from(existing)
+            );
+        }
+    }
+
     #[test]
     fn management_payloads() {
         let args = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
