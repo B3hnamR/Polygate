@@ -378,8 +378,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let app = Router::new().fallback(move |uri: Uri, headers: HeaderMap| {
-            tx.send((uri.path().to_owned(), headers)).unwrap();
+        let app = Router::new().fallback(move |uri: Uri, headers: HeaderMap, body: axum::body::Bytes| {
+            tx.send((uri.path().to_owned(), headers, body)).unwrap();
             async { Redirect::temporary("/login") }
         });
         let server = tokio::spawn(async move { axum::serve(listener, app).await });
@@ -390,13 +390,16 @@ mod tests {
                 expires_at_ms: None, credits: None, paused: false, disabled: false,
                 exceeded: false, cooldown_until_ms: 0, last_used_ms: 0, in_flight: 0, fail_count: 0,
             });
+            let chat = json!({"model":"gpt-test","temperature":0.0,"messages":[]});
             let result = svc.send_stream_via_exit(
                 &crate::gateway::compatible_exit::Exit::Direct {}, "", None, "gpt-test",
-                responses, None, &json!({"model":"gpt-test","messages":[]}),
+                responses, None, &chat,
                 &json!({"deepai":{"lane":"10"}}), Duration::from_secs(3), 1000,
             ).await.unwrap();
             assert!(matches!(result, Sent::Refused(401, _)));
-            let (actual, headers) = rx.try_recv().unwrap();
+            let (actual, headers, body) = rx.try_recv().unwrap();
+            let expected = build_outbound_body("gpt-test", &chat, responses);
+            assert_eq!(body.as_ref(), serde_json::to_vec(&expected).unwrap());
             assert_eq!(actual, format!("/deepai_code/{path}"));
             assert_eq!(headers["api-key"], "synthetic");
             assert!(!headers.contains_key("x-pg-input"));
@@ -503,6 +506,15 @@ mod tests {
 
     #[tokio::test]
     async fn streams_responses_sse_and_rotates_on_inline_quota_error() {
+        check_early_failure("too many requests today", true).await;
+    }
+
+    #[tokio::test]
+    async fn deepai_fails_over_before_output_without_exhausting_transient_failure() {
+        check_early_failure("upstream early fail", false).await;
+    }
+
+    async fn check_early_failure(message: &'static str, exhausted: bool) {
         use axum::http::header;
         use axum::response::IntoResponse;
 
@@ -511,7 +523,7 @@ mod tests {
         let app = Router::new()
             .route(
                 "/deepai_code/responses",
-                post(|headers: HeaderMap| async move {
+                post(move |headers: HeaderMap| async move {
                     assert_eq!(headers["x-deepai-code-theos"], "10");
                     let body = if headers["api-key"] == "k1" {
                         "data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"too many requests today\"}}}\n\n"
@@ -520,7 +532,7 @@ mod tests {
                     };
                     (
                         [(header::CONTENT_TYPE, "text/event-stream")],
-                        body,
+                        body.replace("too many requests today", message),
                     )
                         .into_response()
                 }),
@@ -585,6 +597,15 @@ mod tests {
         assert!(text.contains("\"content\":\"hi \""));
         assert!(text.contains("\"content\":\"deepai\""));
         assert!(text.contains("[DONE]"));
+
+        let first = svc.pool.test_account("d1").unwrap();
+        let second = svc.pool.test_account("d2").unwrap();
+        assert_eq!(first.fail_count, 1);
+        assert_eq!(first.exceeded, exhausted);
+        assert_eq!(second.fail_count, 0);
+        assert_eq!(second.last_used_ms, 1000);
+        assert_eq!(svc.pool.in_flight_total(), 0);
+        assert!(!text.contains(message));
 
         let sent2 = svc
             .send_stream_via_exit(
