@@ -154,3 +154,52 @@ fn model_probe_health_does_not_leak_between_providers() {
     settings["routes"] = json!([{"id":"proxy-pool","poolUrls":[urls[1]]}]);
     assert_eq!(pick(&settings, "opencode", ExitScope::OpenCode), urls[1]);
 }
+
+#[tokio::test]
+async fn pool_settings_and_proxy_actions_reject_invalid_edits_atomically() {
+    let f = fixture().await;
+    let post = |path: &str, body: Value| {
+        f.client
+            .post(format!("{}/admin/{path}", f.base))
+            .bearer_auth("synthetic")
+            .json(&body)
+            .send()
+    };
+    let patch = json!({"standby":true,"standbyTarget":3,"apiMaxLatencyMs":1500});
+    assert_eq!(post("pool/settings", patch).await.unwrap().status(), 200);
+    let load = || crate::storage::load_settings(&f.state_dir).unwrap()["pool"].clone();
+    let before = load();
+    assert_eq!(before["standbyTarget"], 3);
+    assert_eq!(before["apiMaxLatencyMs"], 1500);
+    for invalid in [
+        json!({"standby":false,"standbyTarget":0}),
+        json!({"keepWarm":"yes"}),
+        json!({"mode":"unknown"}),
+        json!({"concurrency":33}),
+        json!({"retries":9}),
+        json!({"recheckMinutes":4}),
+        json!({"apiTimeoutSec":"NaN"}),
+        json!([]),
+    ] {
+        assert_eq!(post("pool/settings", invalid).await.unwrap().status(), 400);
+        assert_eq!(load(), before);
+    }
+    assert_eq!(
+        post("proxies/import", json!({"text":"   "}))
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        post("proxies/remove", json!({})).await.unwrap().status(),
+        400
+    );
+    for body in [
+        json!({"urls":["http://203.0.113.1:80"]}),
+        json!({"all":true}),
+    ] {
+        assert_eq!(post("proxies/remove", body).await.unwrap().status(), 200);
+    }
+    assert_eq!(post("proxies/stop", json!({})).await.unwrap().status(), 200);
+}

@@ -60,6 +60,43 @@ fn normalize_proxy_candidate(raw: &str, default_proto: &str) -> String {
     format!("{default_proto}://{trimmed}")
 }
 
+/// Validate the entire dashboard patch before the settings transaction begins.
+pub(super) fn pool_patch(patch: &Value) -> Result<serde_json::Map<String, Value>, &'static str> {
+    let source = patch.as_object().ok_or("Expected pool settings")?;
+    let mut next = serde_json::Map::new();
+    if let Some(mode) = source.get("mode") {
+        if !matches!(mode.as_str(), Some("ready" | "selected")) {
+            return Err("Unknown pool mode");
+        }
+        next.insert("mode".into(), mode.clone());
+    }
+    for key in ["deepTest", "standby", "keepWarm", "apiCheck"] {
+        if let Some(value) = source.get(key) {
+            next.insert(key.into(), json!(value.as_bool().ok_or("Expected a boolean")?));
+        }
+    }
+    for (key, min, max) in [
+        ("recheckMinutes", 5, 1440),
+        ("maxTested", 1, 500),
+        ("concurrency", 1, 32),
+        ("retries", 1, 8),
+        ("standbyTarget", 1, 20),
+        ("standbyFreshMinutes", 5, 240),
+        ("apiMaxLatencyMs", 200, 30000),
+        ("apiTimeoutSec", 2, 30),
+        ("apiRecheckMinutes", 5, 1440),
+    ] {
+        if let Some(value) = source.get(key) {
+            let number = value.as_f64()
+                .or_else(|| value.as_str()?.trim().parse::<f64>().ok())
+                .filter(|n| (f64::from(min)..=f64::from(max)).contains(n))
+                .ok_or("Pool setting outside the allowed range")?;
+            next.insert(key.into(), json!(number.floor() as u64));
+        }
+    }
+    Ok(next)
+}
+
 pub async fn try_handle(
     state: &StandaloneState,
     method: &Method,
@@ -95,6 +132,12 @@ pub async fn try_handle(
                     provider,
                     select,
                 )));
+            }
+            if val["url"].as_str().is_none_or(|s| s.trim().is_empty())
+                && val["text"].as_str().is_none_or(|s| s.trim().is_empty())
+                && !val["proxies"].as_array().is_some_and(|rows| rows.iter()
+                    .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))) {
+                return Some(bad_req("Paste at least one proxy address or list link"));
             }
             let proto = if proto == "all" { "http".to_owned() } else { proto };
             let mut added = 0usize;
@@ -208,12 +251,12 @@ pub async fn try_handle(
                 }
             } else if let Some(urls) = val.get("urls").and_then(Value::as_array) {
                 let set: std::collections::HashSet<&str> =
-                    urls.iter().filter_map(Value::as_str).collect();
+                    urls.iter().take(5000).filter_map(Value::as_str).collect();
                 removed_count = state.proxies.remove_by_url_or_masked(&set);
-            } else if let Some(id) = val.get("id").and_then(Value::as_str)
-                && state.proxies.remove(id)
-            {
-                removed_count = 1;
+            } else if let Some(id) = val["id"].as_str().filter(|s| !s.trim().is_empty()) {
+                removed_count = usize::from(state.proxies.remove(id));
+            } else {
+                return Some(bad_req("Say which proxies to remove"));
             }
             if removed_count > 0 {
                 let _ = state

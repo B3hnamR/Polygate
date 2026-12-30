@@ -509,10 +509,17 @@ pub async fn try_handle(
                 Ok(v) => v,
                 Err(r) => return Some(r),
             };
+            let patch = match super::native_proxy_routes::pool_patch(&val) {
+                Ok(patch) => patch,
+                Err(message) => return Some(bad_req(message)),
+            };
             Some(update_ok(state, |settings| {
                 let root = settings.as_object_mut().ok_or("corrupt_settings")?;
                 let slot = root.entry("pool").or_insert_with(|| json!({}));
-                super::native_zai_batch::merge_json(slot, val);
+                if !slot.is_object() {
+                    *slot = json!({});
+                }
+                slot.as_object_mut().ok_or("bad_pool")?.extend(patch);
                 Ok(())
             }))
         }
