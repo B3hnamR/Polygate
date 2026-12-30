@@ -26,5 +26,18 @@ scripts/warp-probe.mjs
 /native/target/
 /native/gen/
 /runtime/
-!/docs/
+*.md
+*.tsv
+*.sqlite*
+*.log
+*.key
+*.pem
+*.vault
+.env*
+/local-checks-*/
+/assets/screenshots/
+/assets/banners/
+/scripts/public_guard*.py
+/scripts/audit-retirement.mjs
+/scripts/check-retired-contracts.mjs
 

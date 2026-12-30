@@ -1,0 +1,29 @@
+name: Rust source checks
+on:
+  push:
+    branches: [rust-v2]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify distribution inputs and protected bridge
+        run: |
+          set -euo pipefail
+          for file in LICENSE THIRD_PARTY_NOTICES.md resources/warp/{README.md,usque.patch} resources/{psiphon,surfshark,warp}/{LICENSE,sha256.txt} vendor/{bridge,protocols}/LICENSE; do
+            test -s "$file"
+          done
+          (cd native/src/gateway && sha256sum --check ../../opencode-bridge.sha256)
+          (cd resources/psiphon && sha256sum --check sha256.txt)
+          (cd resources/warp && sha256sum --check sha256.txt)
+          bash -n scripts/build-native-linux.sh
+      - name: Check native entry points and offline fixtures
+        run: |
+          node scripts/check-native-entrypoints.mjs
+          node scripts/check-relay-templates.mjs
+          node scripts/check-mail-worker.mjs
