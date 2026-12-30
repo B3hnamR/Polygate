@@ -491,3 +491,43 @@ async fn dashboard_records_one_redacted_attempt_for_a_limited_generation() {
         assert!(!attempt.to_string().contains(marker));
     }
 }
+
+#[tokio::test]
+async fn retried_transport_failure_charges_one_model_cooldown() {
+    let f = fixture().await;
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let close = tokio::spawn(async move {
+        for _ in 0..3 {
+            let (stream, _) = socket.accept().await.unwrap();
+            drop(stream);
+        }
+    });
+    crate::storage::update_settings(&f.state_dir, |s| {
+        s["cooldowns"] = json!(true);
+        s["retries"] = json!(2);
+        let provider = s["providers"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|p| p["id"] == "oa")
+            .unwrap();
+        provider["baseUrl"] = json!(format!("http://{addr}/v1"));
+        Ok::<_, ()>(())
+    })
+    .unwrap()
+    .unwrap();
+    let response = f
+        .client
+        .post(format!("{}/v1/chat/completions", f.base))
+        .json(&json!({"model":"oa/temporary","messages":[{"role":"user","content":"hi"}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 502);
+    tokio::time::timeout(std::time::Duration::from_secs(3), close)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(f.models.get("oa/temporary").unwrap().fail_count, 1);
+}

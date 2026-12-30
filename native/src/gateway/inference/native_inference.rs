@@ -784,14 +784,15 @@ pub(super) async fn handle(
                     {
                         rt.insert("region".into(), json!(reg));
                     }
+                    let retrying = retries_left > 0 && route_idx == route_ids.len();
                     if message.starts_with("No eligible") {
                         attempt.record_inner(502,&message,Usage::default(),true);
                     } else {
                         let input = if dispatched && key.metered() { estimate } else { 0 };
-                        attempt.record(502, &message, Usage { input, output: 0 });
+                        attempt.record_inner(502, &message, Usage { input, output: 0 }, retrying);
                     }
                     last = upstream_refusal(502, message);
-                    if retries_left > 0 && route_idx == route_ids.len() {
+                    if retrying {
                         retries_left -= 1;
                         route_idx -= 1;
                         continue;
