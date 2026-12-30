@@ -1,4 +1,5 @@
 pub(crate) mod chromium;
+mod profile;
 mod tray;
 mod window;
 use crate::gateway::{Gateway, ORIGIN};
@@ -32,16 +33,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     } else {
         None
     };
-    let profile = temp
-        .as_ref()
-        .map(|t| t.path().to_path_buf())
-        .unwrap_or_else(|| {
-            std::env::var_os("LOCALAPPDATA")
-                .or_else(|| std::env::var_os("XDG_STATE_HOME"))
-                .map(PathBuf::from)
-                .unwrap_or_else(|| root.join(".state"))
-                .join("PolyGate-v2")
-        });
+    let production = profile::production(smoke || fixture);
+    let profile = match &temp {
+        Some(t) => t.path().to_path_buf(),
+        None => profile::location(&root,production)?,
+    };
     std::fs::create_dir_all(&profile)?;
     if smoke && !fixture {
         crate::storage::vault_smoke::prepare(&profile)?;
@@ -59,31 +55,35 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Ok(())
         });
     }
+    let prefs_path = profile.join("desktop.json");
+    let prefs: Prefs = match std::fs::read(&prefs_path) {
+        Ok(b) if production => serde_json::from_slice(&b)?,
+        Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound || !production => Prefs::default(),
+        Err(e) => return Err(e.into()),
+    };
+    let address = profile::address(production,smoke,&prefs);
+    let origin = format!("http://{address}");
     if has("--headless") {
         return rt.block_on(async {
-            let g = Gateway::start(&profile, false).await?;
-            println!("Serving {ORIGIN}/v1. Press Ctrl+C to stop.");
+            let g = Gateway::start_on(&profile, smoke, &address, production).await?;
+            println!("Serving {origin}/v1. Press Ctrl+C to stop.");
             tokio::signal::ctrl_c().await?;
             drop(g);
             Ok(())
         });
     }
-    let prefs_path = profile.join("desktop.json");
-    let prefs: Prefs = std::fs::read(&prefs_path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
     let mut builder = tauri::Builder::default();
     if !smoke {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)));
     }
     let handle = rt.handle().clone();
     let app = builder
-        .manage(Settings(prefs_path, Mutex::new(prefs.clone()), smoke))
+        .manage(Settings(prefs_path, Mutex::new(prefs.clone()), smoke, origin.clone()))
         .invoke_handler(tauri::generate_handler![window::desktop])
         .setup(move |app| {
             let gateway = handle
-                .block_on(Gateway::start(&profile, smoke))
+                .block_on(Gateway::start_on(&profile, smoke, &address, production))
                 .map_err(|e| {
                     if !smoke {
                         rfd::MessageDialog::new()
@@ -94,10 +94,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     }
                     std::io::Error::other(e.to_string())
                 })?;
-            let origin = crate::gateway::origin(smoke);
+            if production {
+                app.add_capability(tauri::ipc::CapabilityBuilder::new("production-dashboard")
+                    .window("main").local(false).remote(format!("{origin}/*")).permission("allow-desktop"))?;
+            }
             let url = format!("{origin}/#token={}", gateway.token);
             if !smoke {
-                tray::install(app, gateway.token.clone())?;
+                tray::install(app, gateway.token.clone(), address)?;
             }
             app.manage(Mutex::new(Some(gateway)));
             let mut win =
@@ -106,7 +109,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     .data_directory(profile.join("webview"))
                     .visible(false)
                     .disable_drag_drop_handler()
-                    .initialization_script(include_str!("bridge.js").replace(ORIGIN, origin))
+                    .initialization_script(include_str!("bridge.js").replace(ORIGIN, &origin))
                     .on_navigation(move |url| url.origin().ascii_serialization() == origin)
                     .on_new_window(|url, _| {
                         if url.scheme() == "https"

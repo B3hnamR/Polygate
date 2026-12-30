@@ -1,5 +1,4 @@
 use super::{show, window::Settings};
-use crate::gateway::{ADDRESS, ORIGIN};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tauri::{
@@ -17,7 +16,7 @@ fn label(state: &Value) -> &'static str {
         _ => "Unavailable",
     }
 }
-pub fn install(app: &tauri::App, token: String) -> tauri::Result<()> {
+pub fn install(app: &tauri::App, token: String, address: String) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "health", "Gateway · Connecting", false, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "Pause gateway", false, None::<&str>)?;
     let compact = MenuItem::with_id(app, "compact", "Compact view", true, None::<&str>)?;
@@ -44,6 +43,7 @@ pub fn install(app: &tauri::App, token: String) -> tauri::Result<()> {
   "quit"=>app.exit(0),_=>{}
  }).on_tray_icon_event(|tray,event|if matches!(event,tauri::tray::TrayIconEvent::DoubleClick{..}){show(tray.app_handle())}).build(app)?;
     let handle = app.handle().clone();
+    let origin = format!("http://{address}");
     tauri::async_runtime::spawn(async move {
         let Ok(client) = reqwest::Client::builder()
             .no_proxy()
@@ -55,7 +55,7 @@ pub fn install(app: &tauri::App, token: String) -> tauri::Result<()> {
         };
         let mut previous = None;
         loop {
-            let data = match client.get(format!("{ORIGIN}/readyz")).send().await {
+            let data = match client.get(format!("{origin}/readyz")).send().await {
                 Ok(res) => res.json::<Value>().await.unwrap_or_default(),
                 Err(_) => Value::Null,
             };
@@ -69,7 +69,7 @@ pub fn install(app: &tauri::App, token: String) -> tauri::Result<()> {
             let snapshot = (health, enabled, mini);
             if previous != Some(snapshot) {
                 let _ = status.set_text(format!("Gateway · {health}"));
-                let _ = tray.set_tooltip(Some(format!("Polygate · {health} · {ADDRESS}")));
+                let _ = tray.set_tooltip(Some(format!("Polygate · {health} · {address}")));
                 let _ = toggle.set_text(if enabled == Some(false) {
                     "Resume gateway"
                 } else {
@@ -85,7 +85,7 @@ pub fn install(app: &tauri::App, token: String) -> tauri::Result<()> {
                  let Some(())=event else{break};
                  if let Some(on)=enabled{
                    let _=toggle.set_enabled(false);
-                   let result=client.post(format!("{ORIGIN}/admin/settings")).bearer_auth(&token).json(&json!({"enabled":!on})).send().await;
+                   let result=client.post(format!("{origin}/admin/settings")).bearer_auth(&token).json(&json!({"enabled":!on})).send().await;
                    if !result.is_ok_and(|r|r.status().is_success()){
                      show(&handle);
                      let _=status.set_text("Could not change gateway status");

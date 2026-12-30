@@ -468,14 +468,6 @@ fn gateway_client() -> reqwest::Result<reqwest::Client> {
         .build()
 }
 
-#[cfg(feature = "desktop")]
-pub fn origin(test: bool) -> &'static str {
-    if test {
-        "http://127.0.0.1:14318"
-    } else {
-        ORIGIN
-    }
-}
 pub const ADDRESS: &str = "127.0.0.1:14317";
 pub const ORIGIN: &str = "http://127.0.0.1:14317";
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -520,9 +512,20 @@ impl Gateway {
     }
     pub async fn start(profile: &Path, smoke: bool) -> Result<Self> {
         let address = if smoke { "127.0.0.1:14318" } else { ADDRESS };
+        Self::start_on(profile,smoke,address,false).await
+    }
+    pub(crate) async fn start_on(profile:&Path, smoke:bool, address:&str, production:bool) -> Result<Self> {
         let listener = TcpListener::bind(address)
             .await
-            .map_err(|e| format!("Cannot bind v2 gateway {address}: {e}"))?;
+            .map_err(|e| format!("Cannot bind Polygate gateway {address}: {e}"))?;
+        if production {
+            #[cfg(all(windows,feature="production-profile"))]
+            crate::storage::upgrade::backup_once(profile).map_err(|e| format!(
+                "Polygate could not back up your profile. Close the old app, check free disk space and retry. {e}"
+            ))?;
+            #[cfg(not(all(windows,feature="production-profile")))]
+            return Err("Production profile unavailable in this build".into());
+        }
         crate::storage::verify(&profile.join("state"))?;
         let fixture = smoke && cfg!(debug_assertions) && std::env::args().any(|a| a == "--fixture");
         let token = if fixture {

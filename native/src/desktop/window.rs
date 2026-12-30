@@ -5,7 +5,10 @@ use tauri::{LogicalSize, Manager, Theme, WebviewWindow};
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Prefs {
+    #[serde(rename="closeToTray",alias="close")]
     pub close: bool,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String,Value>,
     pub compact: bool,
     pub pinned: bool,
     pub startup: bool,
@@ -17,6 +20,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             close: true,
+            extra: Default::default(),
             compact: false,
             pinned: true,
             startup: false,
@@ -26,7 +30,7 @@ impl Default for Prefs {
         }
     }
 }
-pub struct Settings(pub PathBuf, pub Mutex<Prefs>, pub bool);
+pub struct Settings(pub PathBuf, pub Mutex<Prefs>, pub bool, pub String);
 impl Prefs {
     pub fn apply(&self, w: &WebviewWindow) -> tauri::Result<()> {
         if w.is_maximized()? {
@@ -51,12 +55,13 @@ fn startup(enabled: bool, minimized: bool) -> std::io::Result<()> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
     let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
         .create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
+    let name = if super::profile::production(false) { "Polygate" } else { "PolyGateV2" };
     if enabled {
         let exe = std::env::current_exe()?;
         let args = if minimized { " --login-minimized" } else { "" };
-        key.set_value("PolyGateV2", &format!("\"{}\"{}", exe.display(), args))
+        key.set_value(name, &format!("\"{}\"{}", exe.display(), args))
     } else {
-        match key.delete_value("PolyGateV2") {
+        match key.delete_value(name) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             r => r,
         }
@@ -66,7 +71,7 @@ fn startup(enabled: bool, minimized: bool) -> std::io::Result<()> {
 pub async fn desktop(window: WebviewWindow, action: String, value: Value) -> Result<Value, String> {
     if window.label() != "main"
         || window.url().map_err(err)?.origin().ascii_serialization()
-            != crate::gateway::origin(window.state::<Settings>().2)
+            != window.state::<Settings>().3
     {
         return Err("Unexpected origin".into());
     }
