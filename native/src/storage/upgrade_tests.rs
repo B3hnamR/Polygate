@@ -68,9 +68,9 @@ fn upgrade_rejects_bad_vault_and_never_overwrites_an_incomplete_backup() {
     fs::write(&file, b"broken").unwrap();
     assert!(backup_once(root).is_err());
     assert_eq!(fs::read(file).unwrap(), b"broken");
-    assert_eq!(fs::read_dir(root.join("backups")).unwrap().count(), 0);
+    assert!(!root.join("backups/pre-rust-upgrade").exists());
     let backup = root.join("backups/pre-rust-upgrade");
-    directory(&backup).unwrap();
+    fs::create_dir_all(&backup).unwrap();
     fs::write(backup.join("recover"), b"anything").unwrap();
     assert!(backup_once(root).is_err());
     assert_eq!(fs::read(backup.join("recover")).unwrap(), b"anything");
@@ -80,7 +80,10 @@ fn upgrade_rejects_bad_vault_and_never_overwrites_an_incomplete_backup() {
 fn upgrade_new_install_skips_backup_on_first_and_later_runs() {
     let dir = tempfile::tempdir().unwrap();
     backup_once(dir.path()).unwrap();
-    directory(&dir.path().join("state")).unwrap();
+    let state = dir.path().join("state");
+    directory(&state).unwrap();
+    storage::ensure_key(&state).unwrap();
+    storage::save_settings(&state, serde_json::json!({"providers":[]})).unwrap();
     backup_once(dir.path()).unwrap();
     assert!(!dir.path().join("backups").exists());
 }
@@ -108,4 +111,54 @@ fn upgrade_refuses_an_active_writer_then_retries() {
     drop(writer);
     backup_once(root).unwrap();
     assert!(root.join("backups/pre-rust-upgrade/complete").exists());
+}
+
+#[tokio::test]
+async fn upgrade_after_fresh_install_keeps_beta_history_before_schema_changes() {
+    use sqlx::{Connection, Executor, SqliteConnection, sqlite::SqliteConnectOptions};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    backup_once(root).unwrap();
+    let state = root.join("state");
+    directory(&state).unwrap();
+    storage::ensure_key(&state).unwrap();
+    storage::save_settings(&state, serde_json::json!({"providers":[]})).unwrap();
+    backup_once(root).unwrap();
+    assert!(!root.join("backups").exists());
+
+    let key = fs::read(state.join("vault.key")).unwrap();
+    let legacy =
+        storage::crypto::seal(&key, br#"{"providers":[],"keys":[],"enabled":true}"#).unwrap();
+    fs::write(state.join("settings.vault"), legacy).unwrap();
+    let opts = SqliteConnectOptions::new()
+        .filename(state.join("activity.sqlite"))
+        .create_if_missing(true);
+    let mut db = SqliteConnection::connect_with(&opts).await.unwrap();
+    db.execute(include_str!("schema/base.sql")).await.unwrap();
+    db.execute("INSERT INTO requests(id,time,model,status,input,output) VALUES('beta',1000,'demo',200,23,42)").await.unwrap();
+    db.close().await.unwrap();
+    backup_once(root).unwrap();
+    storage::prepare(&state).await.unwrap();
+    for (folder, migrated) in [
+        (root.join("backups/pre-rust-upgrade/profile/state"), 0i64),
+        (state, 1),
+    ] {
+        let opts = SqliteConnectOptions::new()
+            .filename(folder.join("activity.sqlite"))
+            .read_only(true);
+        let mut db = SqliteConnection::connect_with(&opts).await.unwrap();
+        let usage: i64 = sqlx::query_scalar("SELECT input + output FROM requests WHERE id='beta'")
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+        assert_eq!(usage, 65);
+        let detail: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pragma_table_info('requests') WHERE name='detail'",
+        )
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+        assert_eq!(detail, migrated);
+        db.close().await.unwrap();
+    }
 }

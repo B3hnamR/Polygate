@@ -81,6 +81,23 @@ fn inventory(
     Ok(entries)
 }
 
+// A beta vault can replace a fresh native installation. Check the authenticated
+// file, not a flag left by an earlier install.
+fn split_manifest(root: &Path) -> io::Result<bool> {
+    let path = root.join("settings.vault");
+    if !regular(&path, false)? {
+        return Ok(false);
+    }
+    let master = root.join("vault.key");
+    if !regular(&master, false)? {
+        return Err(super::crypto::corrupt());
+    }
+    let bytes = super::crypto::open(&fs::read(master)?, fs::read(path)?)?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| super::crypto::corrupt())?;
+    Ok(manifest["providerFiles"].is_array())
+}
+
 pub(crate) fn backup_once(profile: &Path) -> io::Result<()> {
     if !regular(profile, true)? {
         return Err(changed());
@@ -100,14 +117,12 @@ pub(crate) fn backup_once(profile: &Path) -> io::Result<()> {
         ));
     }
     let state = profile.join("state");
-    let fresh = profile.join(".polygate-2-fresh");
-    if regular(&fresh, false)? && fs::read(&fresh)? == b"fresh\n" {
+    if regular(&state, true)? {
+        if split_manifest(&state)? {
+            return Ok(());
+        }
+    } else if fs::read_dir(profile)?.next().is_none() {
         return Ok(());
-    }
-    if !regular(&state, true)? && !regular(&profile.join("desktop.json"), false)? {
-        let mut marker = File::create_new(fresh)?;
-        marker.write_all(b"fresh\n")?;
-        return marker.sync_all();
     }
     directory(&backups)?;
     // Stage alongside the final name. Only a verified copy may appear there.
