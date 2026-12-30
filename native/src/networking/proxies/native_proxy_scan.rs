@@ -339,6 +339,54 @@ pub(super) async fn check_alive_one(
     (status == 200 && text.contains("\"id\"")).then_some((ms, None))
 }
 
+impl EngineJob {
+    fn finish_alive(&mut self, total: usize, fast_count: usize, gate_ms: u64, stopped: bool) {
+        let warn = self.warning.clone();
+        self.running = false;
+        self.phase = if stopped { "stopped" } else { "done" }.to_owned();
+        self.passed = fast_count;
+        self.finished_at = now_ms();
+        self.total = total;
+        if total == 0 {
+            self.done = 0;
+            self.message = if stopped {
+                "Stopped.".into()
+            } else if !warn.is_empty() {
+                warn
+            } else {
+                "No proxy addresses were found.".into()
+            };
+            return;
+        }
+        let prefix = if stopped { "Stopped. " } else { "" };
+        let verb = if fast_count == 1 { "was" } else { "were" };
+        let mut msg = format!(
+            "{prefix}{fast_count} of {total} passed the HTTPS alive check within {gate_ms} ms and {verb} added to the pool."
+        );
+        if !warn.is_empty() {
+            msg.push(' ');
+            msg.push_str(&warn);
+        }
+        self.message = msg;
+    }
+}
+
+fn valid_candidate(c: &ProxyCandidate) -> bool {
+    if !matches!(c.proto.as_str(), "http" | "socks5" | "socks4" | "socks4a") {
+        return false;
+    }
+    [&c.url, &c.proxy].into_iter().all(|raw| {
+        raw.split_once("://").is_some_and(|(scheme, _)| scheme == c.proto)
+            && reqwest::Url::parse(raw).is_ok_and(|url| {
+                url.host_str() == Some(c.host.as_str())
+                    && url.port_or_known_default() == Some(c.port)
+                    && matches!(url.path(), "" | "/")
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
+    })
+}
+
 async fn run_alive_phase(
     state: StandaloneState,
     list: Vec<ProxyCandidate>,
@@ -348,20 +396,12 @@ async fn run_alive_phase(
     select_after: bool,
 ) {
     let cancel = list_cancel();
+    let mut list = list;
+    list.retain(valid_candidate);
     let total = list.len();
     if total == 0 {
         if let Ok(mut s) = scan_state().lock() {
-            let warn = s.list.warning.clone();
-            s.list.running = false;
-            s.list.phase = if cancel.load(Ordering::SeqCst) { "stopped" } else { "done" }.to_owned();
-            s.list.finished_at = now_ms();
-            s.list.message = if cancel.load(Ordering::SeqCst) {
-                "Stopped.".to_owned()
-            } else if !warn.is_empty() {
-                warn
-            } else {
-                "No proxy addresses were found.".to_owned()
-            };
+            s.list.finish_alive(0, 0, gate_ms, cancel.load(Ordering::SeqCst));
         }
         return;
     }
@@ -427,21 +467,7 @@ async fn run_alive_phase(
     }
     let stopped = cancel.load(Ordering::SeqCst);
     if let Ok(mut s) = scan_state().lock() {
-        let warn = s.list.warning.clone();
-        s.list.running = false;
-        s.list.phase = if stopped { "stopped" } else { "done" }.to_owned();
-        s.list.passed = fast_count;
-        s.list.finished_at = now_ms();
-        let prefix = if stopped { "Stopped. " } else { "" };
-        let verb = if fast_count == 1 { "was" } else { "were" };
-        let mut msg = format!(
-            "{prefix}{fast_count} of {total} passed the HTTPS alive check within {gate_ms} ms and {verb} added to the pool."
-        );
-        if !warn.is_empty() {
-            msg.push(' ');
-            msg.push_str(&warn);
-        }
-        s.list.message = msg;
+        s.list.finish_alive(total, fast_count, gate_ms, stopped);
     }
     if !stopped && provider_after == "opencode" && fast_count > 0 {
         let _ = start_opencode_test(&state, true, true, Some(select_after), None);
@@ -619,3 +645,46 @@ pub fn start_import_scan(
 #[cfg(test)]
 #[path = "alive_tests.rs"]
 mod alive_tests;
+
+#[test]
+fn import_candidates_reject_scheme_and_endpoint_drift_before_scheduling() {
+    for mixed in [false, true] {
+        let mut input = "https://alice:secret@8.8.8.8:443".to_owned();
+        if mixed {
+            input.push_str("\n9.9.9.9:80");
+        }
+        let (mut list, warning) = native_proxy_parser::parse_proxy_text(&input, "http", false);
+        let warning = warning.unwrap();
+        assert!(warning.contains("TLS-to-proxy") && !warning.contains("secret"));
+        list.retain(valid_candidate);
+        let mut job = EngineJob {
+            running: true,
+            total: 3,
+            warning,
+            ..Default::default()
+        };
+        job.finish_alive(list.len(), 0, 100, false);
+        assert!(!job.running);
+        assert_eq!(job.total, usize::from(mixed));
+        assert!(job.message.contains("TLS-to-proxy") && !job.message.contains("secret"));
+    }
+    let (list, _) = native_proxy_parser::parse_proxy_text("http://alice:secret@8.8.8.8:80", "http", false);
+    let base = &list[0];
+    assert!(valid_candidate(base));
+    for (proto, proxy) in [
+        ("http", "https://alice:secret@8.8.8.8:443"),
+        ("socks5", "https://alice:bad%ZZ@8.8.8.8:443"),
+        ("http", "socks4a://alice:secret@8.8.8.8:1080"),
+        ("https", "http://alice:secret@8.8.8.8:80"),
+        ("http", "http://9.9.9.9:80"),
+        ("http", "http://8.8.8.8:8080"),
+    ] {
+        let mut entry = base.clone();
+        entry.proto = proto.into();
+        entry.proxy = proxy.into();
+        assert!(!valid_candidate(&entry));
+    }
+    let mut entry = base.clone();
+    entry.url = "https://8.8.8.8:80".into();
+    assert!(!valid_candidate(&entry));
+}
