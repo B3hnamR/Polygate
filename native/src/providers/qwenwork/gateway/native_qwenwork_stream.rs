@@ -128,10 +128,10 @@ pub fn build_qwen_messages_body(model: &str, chat: &Value) -> Value {
                         s
                     })
                     .unwrap_or_else(|_| json!({ "raw": s })),
-                    Some(v) if v.is_object() => v.clone(),
-                    Some(v) => json!({ "value": v }),
+                    Some(v) => v.clone(),
                     None => json!({}),
                 };
+                let input = if input.is_object() { input } else { json!({ "value": input }) };
                 content.push(json!({
                     "type": "tool_use",
                     "id": call.get("id").cloned().unwrap_or(Value::Null),
@@ -526,4 +526,29 @@ pub async fn inspect_and_stream(
         }
     });
     Ok(Body::from_stream(out_stream))
+}
+
+#[cfg(test)]
+#[test]
+fn messages_preserve_remote_vision_tool_arrays_and_empty_results() {
+    let chat = json!({"messages":[
+        {"role":"system","content":"Be brief"},
+        {"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/image"}}]},
+        {"role":"assistant","tool_calls":[
+            {"id":"abc","function":{"name":"weather","arguments":"{}"}},
+            {"id":"arr","function":{"name":"list","arguments":"[1,2]"}}
+        ]},
+        {"role":"tool","tool_call_id":"abc","content":""},
+        {"role":"user","content":""}
+    ]});
+    let body = build_qwen_messages_body("fixture", &chat);
+    assert_eq!(body["system"][0]["text"], "Be brief");
+    let messages = &body["messages"];
+    assert_eq!(messages[0]["content"][0]["type"], "image");
+    assert_eq!(messages[1]["content"][0]["type"], "tool_use");
+    assert_eq!(messages[1]["content"][0]["input"], json!({}));
+    assert_eq!(messages[1]["content"][1]["input"], json!({"value":[1,2]}));
+    assert_eq!(messages[2]["content"][0]["tool_use_id"], "abc");
+    assert_eq!(messages[2]["content"][0]["content"], json!([{"type":"text","text":""}]));
+    assert_eq!(messages[2]["content"][1], json!({"type":"text","text":""}));
 }
