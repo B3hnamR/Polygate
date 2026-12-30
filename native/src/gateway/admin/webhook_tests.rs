@@ -180,3 +180,31 @@ async fn webhook_notice_delivery_filters_duplicates_masks_settings_and_tracks_un
     );
     assert_eq!(list_notices(&f.state_dir)["unread"], 0);
 }
+
+#[tokio::test]
+async fn detached_delivery_times_out_without_cancelling_the_next_call() {
+    // No dashboard task or cancellation context. Leave an accepted request
+    // unanswered and let the normal ten-second request deadline expire.
+    let mut notifier = super::Notifier::new(0);
+    notifier.client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let slow = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/silent", slow.local_addr().unwrap());
+    let send = notifier.send_webhook(&url, "test", "title", "body", 1);
+    let response = timeout(Duration::from_secs(15), async {
+        let (result, _accepted) = tokio::join!(send, async { slow.accept().await.unwrap() });
+        result
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(response, Err(super::WebhookError::Delivery(reason)) if reason=="Webhook timed out")
+    );
+    let (next, mut received) = receiver().await;
+    assert!(
+        notifier
+            .send_webhook(&next, "test", "title", "body", 2)
+            .await
+            .unwrap()
+    );
+    assert_eq!(received.recv().await.unwrap()["title"], "title");
+}
