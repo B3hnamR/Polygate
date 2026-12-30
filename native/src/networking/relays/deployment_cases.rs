@@ -133,14 +133,14 @@ async fn relay_rejects_bad_inputs_and_unconfirmed_ownership() {
         for status in [200, 401, 403, 429, 500, 503] {
             let m = Mock::new(vec![(status, json!({}))]).await;
             let error = m.deploy(input(platform)).await.unwrap_err();
-            assert!(
-                error.1.contains(if status == 200 {
-                    "already exists"
-                } else {
-                    "could not confirm"
-                }),
-                "{error:?}"
-            );
+            let (code, message) = match status {
+                200 => (409, "already exists"),
+                401 | 403 => (400, "check the token and its permissions"),
+                _ => (502, "could not confirm"),
+            };
+            assert_eq!(error.0, code, "{error:?}");
+            assert!(error.1.contains(message), "{error:?}");
+            assert!(!error.1.contains(TOKEN));
             let log = m.take();
             assert_eq!(log.len(), 1);
             assert_eq!(log[0].method, Method::GET);

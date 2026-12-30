@@ -15,6 +15,13 @@ const NETLIFY_SRC: &str = include_str!("../../../../relays/netlify-relay.js");
 const CLOUDFLARE_SRC: &str = include_str!("../../../../relays/cloudflare-worker.js");
 const DENO_SRC: &str = include_str!("../../../../relays/deno-relay.js");
 
+fn check_name_access(platform: &str, status: u16) -> Result<(), (u16, String)> {
+    if matches!(status, 401 | 403) {
+        return Err((400, format!("{platform} refused the request (HTTP {status}), check the token and its permissions.")));
+    }
+    Ok(())
+}
+
 fn valid_region(raw: Option<&str>) -> String {
     let r = raw.unwrap_or("");
     let b = r.as_bytes();
@@ -74,6 +81,7 @@ pub(super) async fn deploy_vercel(
                 format!("A Vercel project named \"{name}\" already exists in this account."),
             ));
         }
+        check_name_access("Vercel", st)?;
         if st != 404 {
             return Err((
                 502,
@@ -380,6 +388,7 @@ pub(super) async fn deploy_cloudflare(
                 format!("A Cloudflare Worker named {name} already exists. Pick another name."),
             ));
         }
+        check_name_access("Cloudflare", st)?;
         if st != 404 {
             return Err((
                 502,
@@ -549,6 +558,7 @@ pub(super) async fn deploy_deno(
                 format!("A Deno Deploy app named {name} already exists. Pick another name."),
             ));
         }
+        check_name_access("Deno Deploy", st)?;
         if st != 404 {
             return Err((
                 502,
