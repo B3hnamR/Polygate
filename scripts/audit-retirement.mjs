@@ -646,6 +646,7 @@ tested('ported','restricted_relays_stay_out_of_incompatible_backup_and_rotation_
 tested('ported','dashboard_mcp_probe_is_unsaved_and_calls_use_the_saved_entry','mcp:117')
 tested('ported','dashboard_mcp_access_changes_take_effect_without_resetting_server','mcp:89')
 tested('ported','messages_preserve_remote_vision_tool_arrays_and_empty_results','qwenwork:122')
+tested('ported','dashboard_account_metrics_match_windows_and_persisted_usage_labels','zai-metrics:17')
 const kiloTest = decisions.get('catalog-reconciliation:43')[1]
 const verifiers=JSON.parse(readFileSync('native/fixtures/parity/verifiers.json','utf8'))
 const verifiedCounts=new Map(verifiers.map(([fn,,,,count])=>[fn,count]))
