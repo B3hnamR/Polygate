@@ -218,3 +218,40 @@ async fn dashboard_mcp_access_changes_take_effect_without_resetting_server() {
     );
     task.abort();
 }
+
+#[tokio::test]
+async fn dashboard_masks_remote_login_in_both_save_and_list_responses() {
+    let f = fixture().await;
+    let url = "https://fixture-user:fixture-password@example.invalid/mcp?token=fixture-token";
+    let view = admin(
+        &f,
+        "servers",
+        json!({
+            "id":"masked","name":"masked","transport":"http","enabled":false,"url":url
+        }),
+    )
+    .await;
+    let list: Value = f
+        .client
+        .get(format!("{}/admin/mcp", f.base))
+        .bearer_auth("synthetic")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for response in [view, list] {
+        let body = response.to_string();
+        assert!(body.contains("example.invalid"));
+        for secret in ["fixture-user", "fixture-password", "fixture-token"] {
+            assert!(!body.contains(secret));
+        }
+    }
+    assert_eq!(
+        f.state.mcp.server_entry("masked").unwrap().url.as_deref(),
+        Some(url)
+    );
+}

@@ -74,8 +74,6 @@ pub async fn http_rpc_with_opts(
     checked_rpc(client, url, headers, timeout_sec, method, params, || Ok(())).await
 }
 
-/// A remote initialization may take seconds. Recheck the admitted request
-/// before sending a tool call, even when initialization was unsupported.
 fn server_info(init: &Value) -> Option<Value> {
     let info = init.pointer("/result/serverInfo")?;
     Some(json!({
@@ -84,6 +82,8 @@ fn server_info(init: &Value) -> Option<Value> {
     }))
 }
 
+/// A remote initialization may take seconds. Recheck the admitted request
+/// before sending a tool call, even when initialization was unsupported.
 pub(super) async fn checked_rpc(
     client: &reqwest::Client,
     url: &str,
