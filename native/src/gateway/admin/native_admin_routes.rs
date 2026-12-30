@@ -592,7 +592,8 @@ pub async fn try_handle(
                     .get("name")
                     .and_then(Value::as_str)
                     .is_none_or(|s| s.trim().is_empty());
-                if missing_name {
+                let creating = state.mcp.server_entry(&id_str).is_none();
+                if creating && missing_name {
                     let fallback = obj
                         .get("title")
                         .and_then(Value::as_str)
@@ -601,7 +602,9 @@ pub async fn try_handle(
                         .to_owned();
                     obj.insert("name".into(), json!(fallback));
                 }
-                obj.entry("enabled").or_insert(json!(true));
+                if creating {
+                    obj.entry("enabled").or_insert(json!(true));
+                }
             }
             let entry = match super::mcp_editor::prepare(&state.mcp, val) {
                 Ok(v) => v,

@@ -42,9 +42,7 @@ async fn dashboard_import_keeps_disabled_servers_and_reports_bad_entries() {
     );
 }
 
-#[tokio::test]
-async fn dashboard_mcp_probe_is_unsaved_and_calls_use_the_saved_entry() {
-    let f = fixture().await;
+async fn upstream() -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app=Router::new().route("/mcp",post(|Json(req):Json<Value>|async move{
@@ -57,6 +55,12 @@ async fn dashboard_mcp_probe_is_unsaved_and_calls_use_the_saved_entry() {
         Json(json!({"jsonrpc":"2.0","id":req["id"],"result":result}))
     }));
     let task = tokio::spawn(async move { axum::serve(listener, app).await });
+    (base, task)
+}
+#[tokio::test]
+async fn dashboard_mcp_probe_is_unsaved_and_calls_use_the_saved_entry() {
+    let f = fixture().await;
+    let (base, task) = upstream().await;
     let spec = json!({"name":"trial","transport":"http","url":format!("{base}/mcp")});
     let trial = admin(&f, "test", spec.clone()).await;
     assert_eq!(trial["ok"], true, "{trial}");
@@ -94,6 +98,118 @@ async fn dashboard_mcp_probe_is_unsaved_and_calls_use_the_saved_entry() {
             .unwrap()
             .iter()
             .any(|x| x["name"] == "trial")
+    );
+    task.abort();
+}
+
+async fn rpc(f: &Fixture, key: &str, method: &str, params: Value) -> Value {
+    let res = f
+        .client
+        .post(format!("{}/mcp", f.base))
+        .bearer_auth(key)
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+        .send()
+        .await
+        .unwrap();
+    let status = res.status();
+    let body = res.text().await.unwrap();
+    assert!(status.is_success(), "{status} {body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+#[tokio::test]
+async fn dashboard_mcp_access_changes_take_effect_without_resetting_server() {
+    let f = fixture().await;
+    let (base, task) = upstream().await;
+    let mut settings = crate::storage::load_settings(&f.state_dir).unwrap();
+    settings["keys"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"other","value":"pg_other","enabled":true}));
+    crate::storage::save_settings(&f.state_dir, settings).unwrap();
+    admin(&f, "settings", json!({"enabled":true,"builtin":true})).await;
+    admin(
+        &f,
+        "servers",
+        json!({"id":"srv","name":"trial","transport":"http","url":format!("{base}/mcp")}),
+    )
+    .await;
+    admin(&f, "servers/reconnect", json!({"id":"srv"})).await;
+    let params = json!({"name":"srv__echo","arguments":{"text":"client"}});
+    let no_key = reqwest::Client::new()
+        .post(format!("{}/mcp", f.base))
+        .json(&json!({"id":1,"jsonrpc":"2.0","method":"tools/call","params":params}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_key.status(), 401);
+    let key = "pg_synthetic";
+    let call = rpc(&f, key, "tools/call", params).await;
+    assert_eq!(
+        call["result"]["content"][0]["text"], "echo: client",
+        "{call}"
+    );
+    let status = rpc(
+        &f,
+        key,
+        "tools/call",
+        json!({"name":"polygate__gateway_status","arguments":{}}),
+    )
+    .await;
+    assert!(
+        status["result"].is_object() && status["result"]["isError"] != true,
+        "{status}"
+    );
+    let names = |v: &Value, name: &str| {
+        v["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == name)
+    };
+    assert!(names(
+        &rpc(&f, "pg_other", "tools/list", json!({})).await,
+        "srv__add"
+    ));
+    admin(
+        &f,
+        "servers/tools",
+        json!({"id":"srv","disabledTools":["add"]}),
+    )
+    .await;
+    let tools = rpc(&f, key, "tools/list", json!({})).await;
+    assert!(names(&tools, "srv__echo") && !names(&tools, "srv__add"));
+    assert_eq!(
+        rpc(
+            &f,
+            key,
+            "tools/call",
+            json!({"name":"srv__add","arguments":{}})
+        )
+        .await["error"]["code"],
+        -32602
+    );
+    admin(&f, "servers", json!({"id":"srv","keys":["k"]})).await;
+    assert!(!names(
+        &rpc(&f, "pg_other", "tools/list", json!({})).await,
+        "srv__echo"
+    ));
+    assert!(names(
+        &rpc(&f, key, "tools/list", json!({})).await,
+        "srv__echo"
+    ));
+    admin(&f, "servers/toggle", json!({"id":"srv","enabled":false})).await;
+    admin(&f, "servers", json!({"id":"srv","keys":[]})).await;
+    assert!(!names(
+        &rpc(&f, key, "tools/list", json!({})).await,
+        "srv__echo"
+    ));
+    let entry = f.state.mcp.server_entry("srv").unwrap();
+    assert_eq!(entry.name, "trial");
+    assert!(!entry.enabled);
+    assert_eq!(
+        f.state.mcp.server_view("srv").unwrap()["status"]["state"],
+        "off"
     );
     task.abort();
 }
