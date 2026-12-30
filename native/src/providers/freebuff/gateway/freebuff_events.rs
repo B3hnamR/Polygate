@@ -9,6 +9,8 @@ const MAX_OUTPUT: usize = 64 * 1024 * 1024;
 pub(super) struct Events {
     pending: Vec<u8>,
     ids: Vec<String>,
+    thread: Option<String>,
+    upstream_error: Option<String>,
     output: String,
     received: bool,
     terminal: bool,
@@ -35,6 +37,10 @@ impl Events {
             return Err(io::Error::other("Freebuff stream output too large"));
         }
         self.received |= !frame.output.is_empty();
+        if frame.thread.is_some() {
+            self.thread = frame.thread;
+        }
+        self.upstream_error = frame.error;
         self.terminal = frame.done;
         self.output.push_str(&frame.output);
         Ok(())
@@ -80,6 +86,31 @@ impl Write for Events {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn web_events_retain_thread_and_slots_until_terminal_error() {
+        let mut events = Events::default();
+        for line in [
+            r#"{"type":"meta","threadId":"one"}"#,
+            r#"{"type":"agent_tool","toolName":"read","toolCallId":"a"}"#,
+            r#"{"type":"agent_tool","toolName":"read","toolCallId":"a"}"#,
+        ] {
+            write!(events, "data: {line}\n\n").unwrap();
+            let (out, done) = events.take(false).unwrap();
+            assert!(!done);
+            if !out.is_empty() {
+                assert!(out.contains(r#""index":0"#));
+            }
+            assert_eq!(events.thread.as_deref(), Some("one"));
+            assert!(events.upstream_error.is_none());
+        }
+        events.write_all(b"data: {\"error\":\"stopped\"}\n\n").unwrap();
+        let (output, done) = events.take(false).unwrap();
+        assert!(done && output.contains("stopped") && !output.contains("[DONE]"));
+        assert_eq!(events.ids, ["a"]);
+        assert_eq!(events.thread.as_deref(), Some("one"));
+        assert_eq!(events.upstream_error.as_deref(), Some("stopped"));
+    }
+
     #[test]
     fn all_byte_splits_preserve_order_and_terminal_state() {
         let text = "data: {\"type\":\"delta\",\"text\":\"🌊\"}\r\n\r\ndata: {\"type\":\"agent_tool\",\"toolName\":\"read\"}\n\ndata: {\"type\":\"done\"}\n\ndata: {\"error\":\"trailing\"}\n\n";
