@@ -48,12 +48,12 @@ fn b64url_encode(input: &[u8]) -> String {
     out
 }
 
-fn generate_pkce() -> (String, String) {
+fn generate_pkce() -> Option<(String, String)> {
     let mut raw = [0u8; 32];
-    let _ = SystemRandom::new().fill(&mut raw);
+    SystemRandom::new().fill(&mut raw).ok()?;
     let verifier = b64url_encode(&raw);
     let challenge = b64url_encode(digest(&SHA256, verifier.as_bytes()).as_ref());
-    (verifier, challenge)
+    Some((verifier, challenge))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -177,9 +177,18 @@ impl DeepaiLoginHub {
         } else {
             raw_origin.to_owned()
         };
-        let (verifier, challenge) = generate_pkce();
+        let mut state_bytes = [0u8; 32];
+        let Some((verifier, challenge)) = generate_pkce()
+            .filter(|_| SystemRandom::new().fill(&mut state_bytes).is_ok())
+        else {
+            return json!({"running":false, "status":"failed", "error":"Unable to initialize DeepAI sign-in."});
+        };
         let id = uuid::Uuid::new_v4().simple().to_string();
-        let state = uuid::Uuid::new_v4().simple().to_string();
+        let mut state = String::with_capacity(64);
+        for b in state_bytes {
+            use std::fmt::Write;
+            write!(state, "{b:02x}").expect("writing to a string");
+        }
         let expires_at = now_ms() + LOGIN_TTL_MS;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.ok();
@@ -524,6 +533,19 @@ mod tests {
     use super::*;
     use axum::routing::post;
 
+    #[test]
+    fn deepai_pkce_uses_random_url_safe_verifiers_and_s256() {
+        let (verifier, challenge) = generate_pkce().unwrap();
+        assert_ne!(verifier, generate_pkce().unwrap().0);
+        for value in [&verifier, &challenge] {
+            assert_eq!(value.len(), 43);
+            assert!(value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')));
+        }
+        let encoded = challenge.replace('-', "+").replace('_', "/") + "=";
+        let decoded = crate::gateway::deepai_http::decode_base64(&encoded).unwrap();
+        assert_eq!(decoded, digest(&SHA256, verifier.as_bytes()).as_ref());
+    }
+
     #[tokio::test]
     async fn deepai_login_pkce_callback_exchanges_and_enrolls_account() {
         let dir = tempfile::tempdir().unwrap();
@@ -572,6 +594,18 @@ mod tests {
         assert!(st["callbackListening"].as_bool().unwrap());
         let auth_url = st["authUrl"].as_str().unwrap();
         let state = auth_url.split("state=").nth(1).unwrap();
+        assert_eq!(state.len(), 64);
+        assert!(state.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(auth_url.contains("code_challenge_method=S256"));
+        assert_eq!(st["running"], true);
+        let parsed = url::Url::parse(auth_url).unwrap();
+        assert_eq!(parsed.path(), "/deepai_code/desktop_auth/");
+        assert_eq!(parsed.query_pairs().map(|(k,_)| k.into_owned()).collect::<Vec<_>>(),
+            ["code_challenge", "code_challenge_method", "port", "state"]);
+        let bad = reqwest::get(format!("http://127.0.0.1:{}/auth-callback?code=c123&state=wrong", st["port"]))
+            .await.unwrap();
+        assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert_eq!(hub.status()["status"], "pending");
         let port = st["port"].as_u64().unwrap();
         let cb = reqwest::get(format!(
             "http://127.0.0.1:{port}/auth-callback?code=c123&state={state}"
@@ -691,3 +725,7 @@ mod tests {
         assert!(err.contains("HTTP 400") && err.contains("invalid code"), "unexpected err: {err}");
     }
 }
+
+#[cfg(test)]
+#[path = "login_exchange_tests.rs"]
+mod exchange_tests;

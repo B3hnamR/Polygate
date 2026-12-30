@@ -51,7 +51,7 @@ pub fn machine_fingerprint(raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let hash = digest(&SHA256, trimmed.as_bytes());
+    let hash = digest(&SHA256, trimmed.to_ascii_lowercase().as_bytes());
     let mut hex = String::with_capacity(hash.as_ref().len() * 2);
     for b in hash.as_ref() {
         let _ = write!(&mut hex, "{b:02x}");
