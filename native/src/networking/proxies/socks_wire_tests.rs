@@ -287,3 +287,41 @@ async fn socks_registry_caps_busy_listeners_and_keeps_accepted_connections() {
         .unwrap();
     assert!(answer.contains("400 Bad Request"));
 }
+
+#[tokio::test]
+async fn socks_cache_hits_extend_idle_age_and_dead_listeners_are_never_reused() {
+    let registry = Mutex::new(HashMap::new());
+    let raw = "socks5://127.0.0.1:1080";
+    let bind = || std::net::TcpListener::bind("127.0.0.1:0");
+    let failed = || Err(std::io::Error::from(std::io::ErrorKind::AddrInUse));
+    let first = open_bridge(raw, &registry, 0, bind);
+    assert!(first.starts_with("http://127.0.0.1:"));
+    assert_eq!(open_bridge(raw, &registry, 100, failed), first);
+    assert_eq!(open_bridge(raw, &registry, IDLE_MS + 50, failed), first);
+    assert_eq!(open_bridge(raw, &registry, IDLE_MS * 2 + 51, failed), raw);
+    assert!(registry.lock().unwrap().is_empty());
+    assert_ne!(open_bridge(raw, &registry, IDLE_MS * 3, bind), raw);
+    let task = registry
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .listener
+        .abort_handle();
+    task.abort();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(open_bridge(raw, &registry, IDLE_MS * 3 + 1, failed), raw);
+    assert!(registry.lock().unwrap().is_empty());
+    let next = open_bridge(raw, &registry, IDLE_MS * 3 + 2, bind);
+    let client = TcpStream::connect(next.strip_prefix("http://").unwrap())
+        .await
+        .unwrap();
+    drop(client);
+}

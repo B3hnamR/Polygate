@@ -28,6 +28,7 @@ pub struct SocksUpstream {
 }
 
 struct BridgeEntry {
+    listener: tokio::task::JoinHandle<()>,
     url: String,
     active: Arc<AtomicUsize>,
     last_ms: Arc<AtomicU64>,
@@ -161,27 +162,28 @@ pub fn bridge_socks_url(raw: &str) -> String {
 }
 
 fn bridge_with_registry(raw: &str, registry: &Mutex<HashMap<String, BridgeEntry>>) -> String {
+    open_bridge(raw,registry,now_ms(),||std::net::TcpListener::bind("127.0.0.1:0"))
+}
+
+fn open_bridge(
+    raw: &str,
+    registry: &Mutex<HashMap<String, BridgeEntry>>,
+    now: u64,
+    bind: impl FnOnce() -> std::io::Result<std::net::TcpListener>,
+) -> String {
     let Some(up) = parse_socks_url(raw) else {
         return raw.to_owned();
     };
     let key = key_of(&up);
-    let now = now_ms();
     let mut map = registry
         .lock()
         .unwrap_or_else(|e| e.into_inner());
 
-    // Sweep idle bridges.
-    let expired: Vec<String> = map
-        .iter()
-        .filter(|(_, e)| {
-            e.active.load(Ordering::Acquire) == 0
-                && now.saturating_sub(e.last_ms.load(Ordering::Acquire)) >= IDLE_MS
-        })
-        .map(|(k, _)| k.clone())
-        .collect();
-    for k in expired {
-        map.remove(&k);
-    }
+    // An accept error or a stopped runtime must not leave a dead cache hit.
+    map.retain(|_, entry| {
+        !entry.listener.is_finished() && (entry.active.load(Ordering::Acquire) != 0
+            || now.saturating_sub(entry.last_ms.load(Ordering::Acquire)) < IDLE_MS)
+    });
 
     if let Some(existing) = map.get(&key) {
         existing.last_ms.store(now, Ordering::Release);
@@ -192,18 +194,7 @@ fn bridge_with_registry(raw: &str, registry: &Mutex<HashMap<String, BridgeEntry>
         return raw.to_owned();
     };
 
-    // Retire idle listeners first. Already accepted sockets live in their own
-    // tasks and keep running even when every listener has an active socket.
-    if map.len() >= MAX_BRIDGES
-        && let Some(oldest) = map.iter().min_by_key(|(_, entry)| (
-            entry.active.load(Ordering::Acquire) != 0,
-            entry.last_ms.load(Ordering::Acquire),
-        )).map(|(key, _)| key.clone())
-    {
-        map.remove(&oldest);
-    }
-
-    let Ok(std_listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
+    let Ok(std_listener) = bind() else {
         return raw.to_owned();
     };
     let Ok(local_addr) = std_listener.local_addr() else {
@@ -218,6 +209,17 @@ fn bridge_with_registry(raw: &str, registry: &Mutex<HashMap<String, BridgeEntry>
     };
     drop(_guard);
 
+    // Retire idle listeners first. Already accepted sockets live in their own
+    // tasks and keep running even when every listener has an active socket.
+    if map.len() >= MAX_BRIDGES
+        && let Some(oldest) = map.iter().min_by_key(|(_, entry)| (
+            entry.active.load(Ordering::Acquire) != 0,
+            entry.last_ms.load(Ordering::Acquire),
+        )).map(|(key, _)| key.clone())
+    {
+        map.remove(&oldest);
+    }
+
     let url = format!("http://127.0.0.1:{}", local_addr.port());
     let active = Arc::new(AtomicUsize::new(0));
     let last_ms = Arc::new(AtomicU64::new(now));
@@ -227,7 +229,7 @@ fn bridge_with_registry(raw: &str, registry: &Mutex<HashMap<String, BridgeEntry>
     let task_active = active.clone();
     let task_last = last_ms.clone();
     let task_shutdown = shutdown.clone();
-    handle.spawn(async move {
+    let listener_task = handle.spawn(async move {
         loop {
             tokio::select! {
                 biased;
@@ -254,6 +256,7 @@ fn bridge_with_registry(raw: &str, registry: &Mutex<HashMap<String, BridgeEntry>
     map.insert(
         key,
         BridgeEntry {
+            listener: listener_task,
             url: url.clone(),
             active,
             last_ms,
