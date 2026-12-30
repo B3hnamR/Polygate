@@ -12,7 +12,10 @@ pub(super) async fn track_send<F: std::future::Future>(future: F) -> (F::Output,
 }
 
 pub(super) fn sent(request: &reqwest::Request, body: &serde_json::Value) {
-    let _ = DISPATCHED.try_with(|v| v.set(Some(super::request_shape::outbound(request, body))));
+    // A catalog read is not a generation and cannot replace its billing evidence.
+    if request.method() == reqwest::Method::POST {
+        let _ = DISPATCHED.try_with(|v| v.set(Some(super::request_shape::outbound(request, body))));
+    }
 }
 
 pub(super) fn response_headers(headers:&reqwest::header::HeaderMap){

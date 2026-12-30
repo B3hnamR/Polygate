@@ -87,6 +87,12 @@ async fn response_metadata_is_scoped_to_dispatched_request_and_taken_once() {
         native_retry::sent(&request, &payload);
         assert!(native_retry::track_send(async {}).await.1.is_none());
         native_retry::response_headers(&h);
+        let catalog = reqwest::Client::new().get("https://example.test/models").build().unwrap();
+        native_retry::sent(&catalog, &json!({}));
+        let (_, other) = native_retry::track_send(async {
+            native_retry::sent(&catalog, &json!({}));
+        }).await;
+        assert!(other.is_none());
     })
     .await;
     let v = info.unwrap();

@@ -467,3 +467,27 @@ async fn global_proxy_failure_only_reaches_direct_when_permitted() {
         assert_eq!(f.call_count(), usize::from(allow));
     }
 }
+
+#[tokio::test]
+async fn dashboard_records_one_redacted_attempt_for_a_limited_generation() {
+    let f = fixture().await;
+    let chat = json!({"model":"oa/text","stream":false,
+        "messages":[{"role":"user","content":"kilo-busy"}],
+        "tools":[{"type":"function","function":{"name":"private_one","parameters":{"type":"object"}}},
+                 {"type":"function","function":{"name":"private_two","parameters":{"type":"object"}}}]});
+    assert_eq!(f.send("/v1/chat/completions",chat).await.0,429);
+    let rows = f.metrics.recent_logs(10);
+    assert_eq!(rows.len(),1);
+    let reply: Value = f.client.get(format!("{}/admin/request?id={}",f.base,rows[0].id))
+        .bearer_auth("synthetic").send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let attempts = reply["detail"]["attempts"].as_array().unwrap();
+    assert_eq!(attempts.len(),1);
+    let attempt = &attempts[0];
+    assert_eq!(attempt["response"]["status"],429);
+    assert_eq!(attempt["method"],"POST");
+    assert_eq!(attempt["url"],"/v1/chat/completions");
+    assert_eq!(attempt["body"]["tools"],2);
+    for marker in ["kilo-busy","private_one","private_two",SECRET] {
+        assert!(!attempt.to_string().contains(marker));
+    }
+}
