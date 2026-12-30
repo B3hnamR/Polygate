@@ -27,6 +27,9 @@ fn ok_json(v: Value) -> Response {
     super::direct::json_response(StatusCode::OK, v)
 }
 
+#[path = "source_edit.rs"]
+mod source_edit;
+
 fn is_private_host(host: &str) -> bool {
     let h = host.trim().trim_end_matches('.').trim_matches(['[', ']']).to_ascii_lowercase();
     #[cfg(test)]
@@ -237,30 +240,15 @@ pub async fn try_handle(
                         .and_then(Value::as_bool)
                 })
                 .unwrap_or(true);
-            let mut sources = val
-                .get("sources")
-                .cloned()
-                .or_else(|| {
-                    settings
-                        .get("proxyLists")
-                        .and_then(|l| l.get("sources"))
-                        .cloned()
-                })
-                .unwrap_or_else(|| json!([]));
-            if let Some(arr) = sources.as_array_mut() {
-                for item in arr.iter_mut() {
-                    if let Some(obj) = item.as_object_mut() {
-                        let missing = obj
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .is_none_or(|s| s.trim().is_empty());
-                        if missing {
-                            let short = uuid::Uuid::new_v4().simple().to_string();
-                            obj.insert("id".into(), json!(format!("src-{}", &short[..8])));
-                        }
-                    }
-                }
-            }
+            let saved = settings.pointer("/proxyLists/sources")
+                .or_else(|| settings.get("proxySources"));
+            let sources = match val.get("sources") {
+                None => saved.cloned().unwrap_or_else(|| json!([])),
+                Some(rows) => match source_edit::normalize(rows, saved) {
+                    Ok(rows) => rows,
+                    Err(message) => return Some(bad_req(message)),
+                },
+            };
             if let Some(root) = settings.as_object_mut() {
                 root.insert(
                     "proxyLists".into(),
