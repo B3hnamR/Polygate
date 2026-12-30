@@ -53,3 +53,49 @@ fn first_run_key_is_stable_and_never_replaces_invalid_data() {
     assert!(super::ensure_key(dir.path()).is_err());
     assert_eq!(fs::read(path).unwrap(), b"broken");
 }
+
+#[tokio::test]
+async fn inspection_never_creates_a_profile_or_migrates_activity_or_moves_a_bad_vault() {
+    use sqlx::{Connection, Executor, SqliteConnection, sqlite::SqliteConnectOptions};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    verify(&root.join("missing")).unwrap();
+    assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+
+    let file = root.join("activity.sqlite");
+    let opts = SqliteConnectOptions::new()
+        .filename(&file)
+        .create_if_missing(true);
+    let mut db = SqliteConnection::connect_with(&opts).await.unwrap();
+    db.execute("CREATE TABLE requests(id TEXT PRIMARY KEY,time INTEGER,model TEXT,provider TEXT,protocol TEXT,route TEXT,status INTEGER,ms INTEGER,input INTEGER,output INTEGER,error TEXT,keyId TEXT); INSERT INTO requests(time,status) VALUES (1,200)").await.unwrap();
+    db.close().await.unwrap();
+    let original = fs::read(&file).unwrap();
+    fs::write(root.join("vault.key"), [1; 32]).unwrap();
+    verify(root).unwrap();
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+    assert_eq!(fs::read(&file).unwrap(), original);
+    let mut db = SqliteConnection::connect_with(
+        &SqliteConnectOptions::new().filename(&file).read_only(true),
+    )
+    .await
+    .unwrap();
+    let columns: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM pragma_table_info('requests') WHERE name='fault'")
+            .fetch_one(&mut db)
+            .await
+            .unwrap();
+    assert_eq!(columns, 0);
+    db.close().await.unwrap();
+
+    let manifest = root.join("settings.vault");
+    fs::write(&manifest, b"unreadable fixture").unwrap();
+    for _ in 0..2 {
+        let error = verify(root).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("Restore a matching key"));
+        assert_eq!(fs::read(&manifest).unwrap(), b"unreadable fixture");
+        assert_eq!(fs::read(root.join("vault.key")).unwrap(), [1; 32]);
+        assert_eq!(fs::read(&file).unwrap(), original);
+        assert_eq!(fs::read_dir(root).unwrap().count(), 3);
+    }
+}
