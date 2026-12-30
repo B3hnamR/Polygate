@@ -465,7 +465,7 @@ pub async fn connect(state: &StandaloneState, fresh: bool) -> (u16, Value) {
                     }
                     rt.working_split = Some(tunnel.split);
                     rt.tunnels.insert(port, tunnel);
-                    lifecycle::monitor(rt.epoch,port);
+                    lifecycle::monitor(state.backend.state_dir.clone(), rt.epoch, port, 0);
                     rt.state = "connected".to_owned();
                 }
                 connected_count += 1;

@@ -115,31 +115,80 @@ impl Watch {
     }
 }
 
-pub(super) fn monitor(epoch: u64, port: u16) {
+#[path = "recovery.rs"]
+mod recovery;
+
+#[derive(Default)]
+struct Health {
+    socket: Watch,
+    trace: Watch,
+    stopping: bool,
+}
+impl Health {
+    fn request_stop(&mut self, socket: bool, trace: Option<bool>, stop: impl FnOnce() -> bool) {
+        if self.stopping {
+            return;
+        }
+        let local = self.socket.observe(socket);
+        // A successful SOCKS negotiation or normal chat cannot clear a failed trace.
+        let remote = trace.is_some_and(|ok| self.trace.observe(ok));
+        if local || remote {
+            self.stopping = stop();
+            if !self.stopping {
+                if local {
+                    self.socket.misses = 2;
+                }
+                if remote {
+                    self.trace.misses = 2;
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn monitor(root: PathBuf, epoch: u64, port: u16, retries: u8) {
     tokio::spawn(async move {
-        let mut watch = Watch::default();
+        let mut health = Health::default();
         loop {
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            tokio::time::sleep(Duration::from_secs(20)).await;
             if !runtime()
                 .lock()
                 .is_ok_and(|rt| rt.epoch == epoch && rt.tunnels.contains_key(&port))
             {
                 return;
             }
-            let healthy = socks5_alive(port, 1500).await;
+            let socket = socks5_alive(port, 1500).await;
+            let info = if socket && !health.stopping {
+                trace_via_socks(port, 4000)
+                    .await
+                    .filter(|e| e.warp != "off" && e.ip.parse::<std::net::IpAddr>().is_ok())
+            } else {
+                None
+            };
             let Ok(mut rt) = runtime().lock() else { return };
             if rt.epoch != epoch {
                 return;
             }
-            let Some(process) = rt.tunnels.get_mut(&port).and_then(|t| t.child.as_mut()) else {
+            let Some(tunnel) = rt.tunnels.get_mut(&port) else {
+                return;
+            };
+            let Some(process) = tunnel.child.as_mut() else {
                 return;
             };
             if matches!(process.try_wait(), Ok(Some(_))) {
-                rt.remove_exited(epoch, port);
+                let index = tunnel.index;
+                let stable = now_ms().saturating_sub(tunnel.started_at) >= 60_000;
+                if rt.remove_exited(epoch, port) {
+                    recovery::schedule(root, epoch, index, if stable { 0 } else { retries });
+                }
                 return;
             }
-            if watch.observe(healthy) && process.start_kill().is_err() {
-                watch.misses = 2;
+            health.request_stop(socket, socket.then_some(info.is_some()), || {
+                process.start_kill().is_ok()
+            });
+            if let Some(egress) = info {
+                tunnel.egress = Some(egress.clone());
+                rt.egress = Some(egress);
             }
         }
     });
@@ -249,5 +298,46 @@ mod cancellation_tests {
             assert!(!rt.busy && rt.tunnels.is_empty());
             assert_eq!(rt.state, "disconnected");
         }
+    }
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+    #[test]
+    fn warp_live_socket_cannot_hide_three_failed_traces() {
+        let mut health = Health::default();
+        let mut calls = 0;
+        for i in 1..=4 {
+            health.request_stop(true, Some(false), || {
+                calls += 1;
+                true
+            });
+            assert_eq!(calls, usize::from(i >= 3));
+        }
+        assert_eq!(health.trace.misses, 3);
+        assert_eq!(health.socket.misses, 0);
+    }
+    #[test]
+    fn warp_only_a_good_trace_resets_remote_failures() {
+        let mut health = Health::default();
+        for (socket, trace, expected) in [
+            (true, Some(false), 1),
+            (false, None, 1),
+            (true, Some(true), 0),
+            (true, Some(false), 1),
+        ] {
+            health.request_stop(socket, trace, || panic!("premature stop"));
+            assert_eq!(health.trace.misses, expected);
+        }
+        let mut local = Health::default();
+        let mut kills = 0;
+        for _ in 0..4 {
+            local.request_stop(false, None, || {
+                kills += 1;
+                true
+            });
+        }
+        assert_eq!(kills, 1);
     }
 }
