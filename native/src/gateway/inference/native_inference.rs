@@ -231,8 +231,14 @@ fn answer(
     {
         headers.insert("x-polygate-chain", v);
     }
-    if !skipped.is_empty()
-        && let Ok(v) = HeaderValue::from_str(&skipped.join(if chain.is_some(){", "}else{","}))
+    let shown = skipped.len().min(10);
+    let separator = if chain.is_some() || shown < skipped.len() { ", " } else { "," };
+    let mut summary = skipped[..shown].join(separator);
+    if shown < skipped.len() {
+        summary.push_str(&format!(", +{} more", skipped.len() - shown));
+    }
+    if !summary.is_empty()
+        && let Ok(v) = HeaderValue::from_str(&summary)
     {
         headers.insert("x-polygate-skipped", v);
     }

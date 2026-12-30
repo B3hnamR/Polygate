@@ -103,7 +103,6 @@ pub fn capability_skips<'a>(
     });
     skipped
         .into_iter()
-        .take(5)
         .map(|(m, reason)| (m.id.as_str(), reason))
         .collect()
 }

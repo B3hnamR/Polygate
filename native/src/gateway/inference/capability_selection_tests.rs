@@ -612,3 +612,39 @@ async fn collected_chat_allows_sustained_output_and_returns_504_on_silence() {
         );
     }
 }
+
+#[tokio::test]
+async fn large_auto_catalog_reports_the_same_winner_and_bounds_skips() {
+    let f = setup().await;
+    for position in [16, 41, 30, 0] {
+        f.models.remove_provider("oa");
+        for i in 1..=45 {
+            f.models.upsert(ModelRecord {
+                id: format!("oa/m{i:02}"),
+                upstream_id: "text".into(),
+                provider_id: "oa".into(),
+                state: ModelState::Available,
+                tools: i == position,
+                priority: i,
+                score: 60,
+                ..Default::default()
+            });
+        }
+        let winner = format!("oa/m{:02}", position.max(1));
+        let p = preview(&f, "auto", true).await;
+        let steps = p["steps"].as_array().unwrap();
+        assert!(steps.len() <= 25);
+        assert!(steps.iter().any(|row| row["status"] == "try" && row["model"] == winner));
+        let notes = p["notes"].to_string();
+        assert!(notes.contains("more models were checked"));
+        let mut skips = vec![];
+        if position != 0 {
+            assert!(!notes.contains("tried anyway"));
+            for i in 1..=10 {
+                skips.push(format!("oa/m{i:02} (no tool support)"));
+            }
+            skips.push("+34 more".into());
+        }
+        ask(&f, "auto", true, json!("hi"), &winner, &skips.join(", ")).await;
+    }
+}

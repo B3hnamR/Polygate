@@ -354,6 +354,7 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
         }
         usable.push(m);
     }
+    let checked = usable.len() + skipped.len();
     let (order, is_chain) = dispatch_candidates(
         &settings,
         &usable,
@@ -433,7 +434,7 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
             }
             true
         })
-        .take(12)
+        .take(if kind == "auto" { usize::MAX } else { 12 })
         .collect();
     if kind == "model" {
         skipped.retain(|s| s["id"] == canonical);
@@ -514,6 +515,21 @@ pub fn route_preview_json(state: &StandaloneState, req_val: &Value) -> Response 
             }));
         }
         notes.push(format!("Skipped {sid}: {reason}"));
+    }
+    if kind == "auto" {
+        if steps.len() > 25 {
+            // Keep the first viable model visible even after many unavailable routes.
+            if let Some(i) = steps.iter().position(|row| row["status"] == "try")
+                && i >= 25
+            {
+                steps.swap(24, i);
+            }
+            steps.truncate(25);
+        }
+        skipped.truncate(25);
+        if checked > steps.len() {
+            notes.push(format!("{} more models were checked.", checked - steps.len()));
+        }
     }
     let summary = if let Some(first) = first_model {
         let via = steps
