@@ -34,6 +34,11 @@ fn query_values(url: &url::Url) -> Vec<(String, String)> {
 pub(super) fn redact(view: &mut Value) {
     if let Some(mut url) = view["url"].as_str().and_then(|v| url::Url::parse(v).ok()) {
         let mut pairs = query_values(&url);
+        if !url.username().is_empty() || url.password().is_some() {
+            let _ = url.set_username("redacted");
+            let _ = url.set_password(Some("redacted"));
+            view["url"] = json!(url.as_str());
+        }
         let mut changed = false;
         for (k, v) in &mut pairs {
             if sensitive_parameter(k) && !v.is_empty() {
@@ -130,7 +135,7 @@ fn merge(
         if !matches!(entry.transport.as_str(), "http" | "sse") || !command.is_empty() {
             return Err("Choose how to connect".into());
         }
-        let dest = url::Url::parse(url).map_err(|_| "Invalid MCP address")?;
+        let mut dest = url::Url::parse(url).map_err(|_| "Invalid MCP address")?;
         if !matches!(dest.scheme(), "http" | "https") || !dest.has_host() {
             return Err("Invalid MCP address".into());
         }
@@ -148,8 +153,17 @@ fn merge(
             &mut entry.headers,
             saved.filter(|_| same).map(|s| &s.headers),
         )?;
-        if dest.query_pairs().any(|(_, v)| v == MASK) {
-            let mut dest = dest;
+        let masked_login = dest.username() == "redacted" && dest.password() == Some("redacted");
+        if masked_login {
+            let old = saved.filter(|_| same)
+                .and_then(|s| url::Url::parse(s.url.as_deref()?).ok())
+                .filter(|u| !u.username().is_empty() || u.password().is_some())
+                .ok_or("Enter URL credentials again")?;
+            dest.set_username(old.username()).map_err(|_| "Invalid MCP address")?;
+            dest.set_password(old.password()).map_err(|_| "Invalid MCP address")?;
+        }
+        let masked_query = dest.query_pairs().any(|(_, v)| v == MASK);
+        if masked_query {
             let old = saved
                 .filter(|_| same)
                 .and_then(|s| s.url.as_deref())
@@ -167,10 +181,8 @@ fn merge(
                 }
             }
             dest.query_pairs_mut().clear().extend_pairs(pairs);
-            entry.url = Some(dest.into());
-        } else {
-            entry.url = Some(url.into());
         }
+        entry.url = Some(if masked_login || masked_query { dest.into() } else { url.into() });
     }
     Ok(entry)
 }
@@ -353,6 +365,23 @@ mod tests {
         assert_eq!(next.command, local.command);
         assert!(!next.enabled);
     }
+    #[test]
+    fn masked_url_login_roundtrips_only_on_the_original_origin() {
+        for address in ["https://alice:p%40ss@example.test/mcp", "https://alice@example.test/sse?token=secret"] {
+            let saved = merge(json!({"id":"fixture","url":address}), None, false).unwrap();
+            let mut public = json!(saved);
+            redact(&mut public);
+            let masked = public["url"].as_str().unwrap();
+            for secret in ["alice", "p%40ss", "secret"] {
+                assert!(!masked.contains(secret));
+            }
+            let restored = merge(json!({"url":masked}), Some(&saved), false).unwrap();
+            assert_eq!(restored.url, saved.url);
+            let moved = masked.replace("example.test", "other.invalid");
+            assert!(merge(json!({"url":moved}), Some(&saved), false).is_err());
+        }
+    }
+
     #[test]
     fn import_names_and_environment_do_not_overwrite_saved_entries() {
         let hub = McpHub::default();
