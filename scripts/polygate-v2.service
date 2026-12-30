@@ -13,6 +13,8 @@ WorkingDirectory=/opt/polygate-v2
 ExecStart=/opt/polygate-v2/polygate-v2 serve
 UMask=0077
 NoNewPrivileges=true
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 Restart=on-failure
 RestartSec=5
 
