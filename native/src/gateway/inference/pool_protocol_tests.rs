@@ -195,6 +195,10 @@ async fn pool_settings_and_proxy_actions_reject_invalid_edits_atomically() {
         post("proxies/remove", json!({})).await.unwrap().status(),
         400
     );
+    for urls in [json!([]), json!(["", "  "]), json!([false, null])] {
+        let reply = post("proxies/remove", json!({"urls":urls})).await.unwrap();
+        assert_eq!(reply.status(), 400);
+    }
     for body in [
         json!({"urls":["http://203.0.113.1:80"]}),
         json!({"all":true}),

@@ -251,7 +251,11 @@ pub async fn try_handle(
                 }
             } else if let Some(urls) = val.get("urls").and_then(Value::as_array) {
                 let set: std::collections::HashSet<&str> =
-                    urls.iter().take(5000).filter_map(Value::as_str).collect();
+                    urls.iter().take(5000).filter_map(Value::as_str)
+                        .map(str::trim).filter(|s| !s.is_empty()).collect();
+                if set.is_empty() {
+                    return Some(bad_req("Say which proxies to remove"));
+                }
                 removed_count = state.proxies.remove_by_url_or_masked(&set);
             } else if let Some(id) = val["id"].as_str().filter(|s| !s.trim().is_empty()) {
                 removed_count = usize::from(state.proxies.remove(id));
