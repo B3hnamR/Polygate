@@ -252,3 +252,24 @@ fn shared_relay_selection_rotation_and_latency_are_provider_specific() {
 
 #[path="rotation_cases.rs"]
 mod rotation_cases;
+
+#[test]
+fn restricted_relays_stay_out_of_incompatible_backup_and_rotation_plans() {
+    let mut s = json!({"routeId":"direct","allowDirect":false,"strategy":"round_robin",
+        "routes":[{"id":"direct","kind":"direct","enabled":true},
+                  {"id":"r-only","kind":"relay","enabled":true,"only":"kilo"},
+                  {"id":"r-open","kind":"relay","enabled":true}]});
+    let cursor = AtomicUsize::new(0);
+    let list = |settings:&Value, kind:&str| plan(settings, &Value::Null, kind, 100, &cursor, "x", false);
+    assert_eq!(list(&s,"kilo").unwrap(), ["direct","r-only","r-open"]);
+    for kind in ["free",""] {
+        assert_eq!(list(&s,kind).unwrap(), ["direct","r-open"]);
+    }
+    s["rotate"] = json!(true);
+    for expected in ["r-only","r-open"].into_iter().cycle().take(6) {
+        assert_eq!(list(&s,"free").unwrap(), ["r-open"]);
+        assert_eq!(list(&s,"kilo").unwrap()[0], expected);
+    }
+    s["routes"].as_array_mut().unwrap().pop();
+    assert!(list(&s,"free").is_err());
+}

@@ -421,3 +421,32 @@ fn legacy_single_strategy_cycles_three_routes_without_direct_by_default() {
         assert_eq!(routes[0], id);
     }
 }
+
+#[tokio::test]
+async fn readiness_predicts_auto_refusal_until_the_first_known_model_returns() {
+    let f = fixture().await;
+    let registry = &f.state.models;
+    for id in ["oa", "opencode", "qwenwork"] {
+        registry.remove_provider(id);
+    }
+    let mut s = config();
+    s["providers"][0]["id"] = json!("oa");
+    let now = 4_102_444_800_000u64;
+    for (id, minutes) in [("oa/text", 5), ("oa/later", 25)] {
+        let mut row = model(id);
+        row.cooldown_until = (now + minutes * 60_000) as f64;
+        registry.upsert(row);
+    }
+    let state = evaluate(&s, &registry.all(), now, false, vec![]);
+    assert_eq!(state["state"], "attention");
+    let problem = &state["issues"][0];
+    assert_eq!(problem["code"], "models_resting");
+    assert!(problem["message"].as_str().unwrap().contains("back at 2100-01-01 00:05 UTC"), "{problem}");
+    let chat = json!({"model":"auto","messages":[{"role":"user","content":"hi"}]});
+    let (status, _) = f.send("/v1/chat/completions", chat.clone()).await;
+    assert_eq!(status, 503);
+    assert_eq!(f.call_count(), 0);
+    registry.upsert(model("oa/text"));
+    assert_eq!(evaluate(&s, &registry.all(), now, false, vec![])["state"], "ready");
+    assert_eq!(f.send("/v1/chat/completions", chat).await.0, 200);
+}
