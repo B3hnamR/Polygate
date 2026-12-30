@@ -66,7 +66,7 @@ async fn dashboard_checks_list_then_chat_with_saved_auth_and_keep_models_unchang
             upstream_id: "a:free".into(),
             provider_id: "kilo".into(),
             name: "A (free)".into(),
-            state: model_state.clone(),
+            state: model_state,
             ..Default::default()
         });
         let before = crate::storage::load_settings(&state.backend.state_dir).unwrap();
