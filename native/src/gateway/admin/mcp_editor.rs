@@ -379,6 +379,16 @@ mod tests {
             json!({"type":"local","command":["bunx","ctx"],"environment":{"K":"v"}}),
         )
         .unwrap();
+        let files = import(
+            &hub,
+            "files",
+            json!({"command":"npx","args":["-y","fixture","C:/x"],"env":{"A":"1"}}),
+        ).unwrap();
+        assert_eq!(files.transport, "stdio");
+        assert!(files.enabled);
+        assert_eq!(files.command.as_deref(), Some("npx"));
+        assert_eq!(files.args, ["-y", "fixture", "C:/x"]);
+        assert_eq!(files.env["A"], "1");
         assert_eq!(ctx.env["K"], "v");
         assert_eq!(ctx.args, ["ctx"]);
         assert_eq!(ctx.command.as_deref(), Some("bunx"));
