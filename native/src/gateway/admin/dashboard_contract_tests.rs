@@ -578,3 +578,53 @@ async fn dashboard_default_key_changes_only_on_explicit_selection() {
     );
     assert_eq!(default(), *id);
 }
+
+#[tokio::test]
+async fn dashboard_account_metrics_match_windows_and_persisted_usage_labels() {
+    let f = fixture().await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let mut settings = crate::storage::load_settings(&f.state_dir).unwrap();
+    settings["zai"] = json!({"accounts":[{"id":"acc-m1","email":"pool1@example.invalid"}]});
+    crate::storage::save_settings(&f.state_dir, settings).unwrap();
+    for (minutes, input, output) in [(240,200,100), (10,100,50), (1,10,20)] {
+        f.state.metrics.record(RequestRecord {
+            id: format!("r{minutes}"),
+            time: now - minutes * 60_000,
+            account_id: "acc-m1".into(),
+            model: "zai/GLM-5.4".into(),
+            provider: "zai".into(),
+            protocol: "chat".into(),
+            route: "Direct".into(),
+            key: "k".into(),
+            status: 200,
+            input_tokens: input,
+            output_tokens: output,
+            ..Default::default()
+        });
+    }
+    let get = |path: &str| {
+        f.client.get(format!("{}/admin/{path}", f.base))
+            .bearer_auth("synthetic").send()
+    };
+    for (hours, count, tokens) in [(1,2,180), (6,3,480), (24,3,480)] {
+        let data: Value = get(&format!("metrics?range={hours}h")).await.unwrap().json().await.unwrap();
+        assert_eq!(data["rangeHours"], hours);
+        assert_eq!(data["requests"], count);
+        assert_eq!(data["byAccount"][0]["name"], "pool1@example.invalid");
+        assert_eq!(data["byAccount"][0]["tokens"], tokens);
+        for group in ["byAccount", "byModel", "byRoute", "byKey"] {
+            assert_eq!(data[group][0]["requests"], count, "{group} {}", data[group]);
+        }
+    }
+    let db = &f.state.backend.db;
+    sqlx::raw_sql("CREATE TABLE usage_daily(day INTEGER,model TEXT,route TEXT,requests INTEGER,errors INTEGER,input INTEGER,output INTEGER,ms INTEGER);
+        CREATE TABLE usage_keys_daily(day INTEGER,key TEXT,requests INTEGER,errors INTEGER,input INTEGER,output INTEGER,ms INTEGER);
+        CREATE TABLE usage_accounts_daily(day INTEGER,account TEXT,requests INTEGER,errors INTEGER,input INTEGER,output INTEGER,ms INTEGER);")
+        .execute(db).await.unwrap();
+    sqlx::query("INSERT INTO usage_accounts_daily VALUES(?, 'acc-m1',2,0,300,150,800)")
+        .bind((now / 86_400_000) as i64).execute(db).await.unwrap();
+    let data: Value = get("usage?days=7").await.unwrap().json().await.unwrap();
+    assert_eq!(data["accounts"][0]["name"], "pool1@example.invalid");
+    assert_eq!(data["accounts"][0]["tokens"], 450);
+}
