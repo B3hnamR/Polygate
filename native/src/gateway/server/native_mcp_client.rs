@@ -89,6 +89,7 @@ pub(super) async fn checked_rpc(
     let mut retry = false;
     let doc = loop {
         let mut sid: Option<String> = None;
+        let mut server_info = None;
         if method != "initialize" {
             let init_payload = json!({
                 "jsonrpc": "2.0",
@@ -104,6 +105,14 @@ pub(super) async fn checked_rpc(
                 send_http_once(client, url, headers, timeout, None, &init_payload).await
                 && init_doc.get("error").is_none()
             {
+                if let Some(info) = init_doc.pointer("/result/serverInfo")
+                    && let Some(name) = info["name"].as_str()
+                {
+                    server_info = Some(json!({
+                        "name": name.chars().take(256).collect::<String>(),
+                        "version": info["version"].as_str().unwrap_or("").chars().take(128).collect::<String>()
+                    }));
+                }
                 sid = init_sid.filter(|s| !s.trim().is_empty());
             }
             if retry && sid.is_none() {
@@ -127,7 +136,11 @@ pub(super) async fn checked_rpc(
             Err(err) => return Err(err),
             Ok(None) => return Err("MCP session expired again".into()),
             Ok(Some((_, doc))) if method == "tools/list" => {
-                return pages::collect(client, url, headers, timeout, sid.as_deref(), doc, recheck).await;
+                let mut listing = pages::collect(client, url, headers, timeout, sid.as_deref(), doc, recheck).await?;
+                if let Some(info) = server_info {
+                    listing["serverInfo"] = info;
+                }
+                return Ok(listing);
             }
             Ok(Some((_, doc))) => break doc,
         }
@@ -337,6 +350,7 @@ pub async fn probe_server(
                 "ok": true,
                 "tools": tools,
                 "toolCount": tools.len(),
+                "serverInfo": res["serverInfo"],
                 "ms": ms,
                 "latencyMs": ms,
             })
@@ -602,3 +616,7 @@ async fn revoked_while_initializing_never_sends_the_tool_call() {
 #[cfg(test)]
 #[path = "mcp_local_tests.rs"]
 mod local_tests;
+
+#[cfg(test)]
+#[path = "mcp_dashboard_tests.rs"]
+mod dashboard_tests;
